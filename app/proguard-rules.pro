@@ -1,0 +1,3 @@
+-keep class com.almizan.accounting.data.local.entity.** { *; }
+-keep class com.almizan.accounting.domain.** { *; }
+-keep class com.almizan.accounting.util.BackupPayload { *; }

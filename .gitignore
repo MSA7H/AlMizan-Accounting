@@ -1,0 +1,12 @@
+.gradle/
+local.properties
+app/build/
+release-assets/
+*.apk
+*.exe
+windows-bridge/res/bridge_res.o
+windows-bridge/test_protocol
+windows-bridge/bridge_config.ini
+keystore/
+*.log
+.DS_Store

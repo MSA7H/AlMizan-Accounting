@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Central Balance Scale Pillar (Al-Mizan) -->
+    <path
+        android:fillColor="#F5B841"
+        android:pathData="M51.5,30 L56.5,30 L56.5,73 L51.5,73 Z" />
+    <!-- Top Crown Circle -->
+    <path
+        android:fillColor="#FDE68A"
+        android:pathData="M54,24 A4,4 0 1,1 54,32 A4,4 0 1,1 54,24 Z" />
+    <!-- Base Pedestal -->
+    <path
+        android:fillColor="#F5B841"
+        android:pathData="M36,75 L72,75 Q75,75 75,78 L75,80 L33,80 L33,78 Q33,75 36,75 Z" />
+    <!-- Horizontal Beam -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M28,37 L80,37 L80,41 L28,41 Z" />
+    <!-- Left Scale Chains & Pan -->
+    <path
+        android:strokeColor="#FDE68A"
+        android:strokeWidth="1.8"
+        android:pathData="M34,41 L27,57 M34,41 L41,57" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M24,57 L44,57 Q42,64 34,64 Q26,64 24,57 Z" />
+    <!-- Right Scale Chains & Pan -->
+    <path
+        android:strokeColor="#FDE68A"
+        android:strokeWidth="1.8"
+        android:pathData="M74,41 L67,57 M74,41 L81,57" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M64,57 L84,57 Q82,64 74,64 Q66,64 64,57 Z" />
+</vector>

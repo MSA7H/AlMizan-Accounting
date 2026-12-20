@@ -1,0 +1,301 @@
+#include "bridge_protocol.h"
+
+#include <algorithm>
+#include <cctype>
+#include <sstream>
+
+namespace almizan {
+
+static const char B64_TABLE[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+std::string base64Encode(const std::vector<uint8_t>& data) {
+    std::string out;
+    out.reserve(((data.size() + 2) / 3) * 4);
+    size_t i = 0;
+    while (i < data.size()) {
+        uint32_t octetA = i < data.size() ? data[i++] : 0;
+        uint32_t octetB = i < data.size() ? data[i++] : 0;
+        uint32_t octetC = i < data.size() ? data[i++] : 0;
+        uint32_t triple = (octetA << 16) | (octetB << 8) | octetC;
+        out.push_back(B64_TABLE[(triple >> 18) & 0x3F]);
+        out.push_back(B64_TABLE[(triple >> 12) & 0x3F]);
+        out.push_back(B64_TABLE[(triple >> 6) & 0x3F]);
+        out.push_back(B64_TABLE[triple & 0x3F]);
+    }
+    size_t mod = data.size() % 3;
+    if (mod == 1) {
+        out[out.size() - 1] = '=';
+        out[out.size() - 2] = '=';
+    } else if (mod == 2) {
+        out[out.size() - 1] = '=';
+    }
+    return out;
+}
+
+std::vector<uint8_t> base64Decode(const std::string& input) {
+    static int8_t decTable[256];
+    static bool initialized = false;
+    if (!initialized) {
+        for (int i = 0; i < 256; ++i) decTable[i] = -1;
+        for (int i = 0; i < 64; ++i) decTable[static_cast<unsigned char>(B64_TABLE[i])] = static_cast<int8_t>(i);
+        initialized = true;
+    }
+
+    std::vector<uint8_t> out;
+    out.reserve((input.size() * 3) / 4);
+    uint32_t val = 0;
+    int valb = -8;
+    for (unsigned char c : input) {
+        if (c == '=') break;
+        int8_t d = decTable[c];
+        if (d == -1) continue; // skip whitespace/newlines
+        val = (val << 6) + static_cast<uint32_t>(d);
+        valb += 6;
+        if (valb >= 0) {
+            out.push_back(static_cast<uint8_t>((val >> valb) & 0xFF));
+            valb -= 8;
+        }
+    }
+    return out;
+}
+
+std::string jsonEscape(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 16);
+    for (unsigned char c : s) {
+        switch (c) {
+            case '\"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    char buf[8];
+                    snprintf(buf, sizeof(buf), "\\u%04x", c);
+                    out += buf;
+                } else {
+                    out.push_back(static_cast<char>(c));
+                }
+        }
+    }
+    return out;
+}
+
+static void skipWhitespace(const std::string& s, size_t& pos) {
+    while (pos < s.size() && (s[pos] == ' ' || s[pos] == '\t' || s[pos] == '\r' || s[pos] == '\n')) {
+        ++pos;
+    }
+}
+
+static bool parseJsonStringAt(const std::string& s, size_t& pos, std::string& out) {
+    if (pos >= s.size() || s[pos] != '\"') return false;
+    ++pos;
+    out.clear();
+    while (pos < s.size()) {
+        char c = s[pos++];
+        if (c == '\"') return true;
+        if (c == '\\' && pos < s.size()) {
+            char esc = s[pos++];
+            switch (esc) {
+                case '\"': out.push_back('\"'); break;
+                case '\\': out.push_back('\\'); break;
+                case '/': out.push_back('/'); break;
+                case 'b': out.push_back('\b'); break;
+                case 'f': out.push_back('\f'); break;
+                case 'n': out.push_back('\n'); break;
+                case 'r': out.push_back('\r'); break;
+                case 't': out.push_back('\t'); break;
+                case 'u': {
+                    if (pos + 4 <= s.size()) {
+                        unsigned int code = 0;
+                        for (int i = 0; i < 4; ++i) {
+                            char h = s[pos++];
+                            code <<= 4;
+                            if (h >= '0' && h <= '9') code |= (h - '0');
+                            else if (h >= 'a' && h <= 'f') code |= (h - 'a' + 10);
+                            else if (h >= 'A' && h <= 'F') code |= (h - 'A' + 10);
+                        }
+                        if (code <= 0x7F) {
+                            out.push_back(static_cast<char>(code));
+                        } else if (code <= 0x7FF) {
+                            out.push_back(static_cast<char>(0xC0 | ((code >> 6) & 0x1F)));
+                            out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+                        } else {
+                            out.push_back(static_cast<char>(0xE0 | ((code >> 12) & 0x0F)));
+                            out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
+                            out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+                        }
+                    }
+                    break;
+                }
+                default: out.push_back(esc); break;
+            }
+        } else {
+            out.push_back(c);
+        }
+    }
+    return false;
+}
+
+// Finds value position right after `"key" :` at top-level or nested JSON safely skipping string contents.
+static bool findJsonValuePos(const std::string& json, const std::string& key, size_t& valuePos) {
+    size_t pos = 0;
+    while (pos < json.size()) {
+        if (json[pos] == '\"') {
+            std::string str;
+            if (!parseJsonStringAt(json, pos, str)) return false;
+            size_t look = pos;
+            skipWhitespace(json, look);
+            if (look < json.size() && json[look] == ':') {
+                ++look;
+                skipWhitespace(json, look);
+                if (str == key) {
+                    valuePos = look;
+                    return true;
+                }
+                pos = look;
+            }
+        } else {
+            ++pos;
+        }
+    }
+    return false;
+}
+
+std::string extractJsonString(const std::string& json, const std::string& key, const std::string& defaultVal) {
+    size_t pos = 0;
+    if (!findJsonValuePos(json, key, pos)) return defaultVal;
+    std::string out;
+    if (parseJsonStringAt(json, pos, out)) return out;
+    return defaultVal;
+}
+
+int extractJsonInt(const std::string& json, const std::string& key, int defaultVal) {
+    size_t pos = 0;
+    if (!findJsonValuePos(json, key, pos)) return defaultVal;
+    if (pos < json.size() && json[pos] == '\"') {
+        std::string s;
+        if (parseJsonStringAt(json, pos, s)) {
+            try { return std::stoi(s); } catch (...) { return defaultVal; }
+        }
+    }
+    size_t start = pos;
+    if (pos < json.size() && (json[pos] == '-' || json[pos] == '+')) ++pos;
+    while (pos < json.size() && std::isdigit(static_cast<unsigned char>(json[pos]))) ++pos;
+    if (pos == start) return defaultVal;
+    try {
+        return std::stoi(json.substr(start, pos - start));
+    } catch (...) {
+        return defaultVal;
+    }
+}
+
+std::vector<std::string> extractJsonStringArray(const std::string& json, const std::string& key) {
+    std::vector<std::string> result;
+    size_t pos = 0;
+    if (!findJsonValuePos(json, key, pos)) return result;
+    if (pos >= json.size() || json[pos] != '[') return result;
+    ++pos;
+    while (pos < json.size()) {
+        skipWhitespace(json, pos);
+        if (pos >= json.size() || json[pos] == ']') break;
+        if (json[pos] == '\"') {
+            std::string item;
+            if (!parseJsonStringAt(json, pos, item)) break;
+            result.push_back(std::move(item));
+        } else {
+            break;
+        }
+        skipWhitespace(json, pos);
+        if (pos < json.size() && json[pos] == ',') ++pos;
+    }
+    return result;
+}
+
+bool parseHttpRequestHeader(const std::string& headerBlock, HttpRequest& outReq, size_t& outContentLength) {
+    outReq = HttpRequest{};
+    outContentLength = 0;
+    std::istringstream iss(headerBlock);
+    std::string requestLine;
+    if (!std::getline(iss, requestLine)) return false;
+    if (!requestLine.empty() && requestLine.back() == '\r') requestLine.pop_back();
+
+    std::istringstream rl(requestLine);
+    std::string version;
+    if (!(rl >> outReq.method >> outReq.path >> version)) return false;
+
+    // Strip query string from path if present
+    size_t qPos = outReq.path.find('?');
+    if (qPos != std::string::npos) {
+        outReq.path = outReq.path.substr(0, qPos);
+    }
+
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) break;
+        size_t colon = line.find(':');
+        if (colon == std::string::npos) continue;
+        std::string k = line.substr(0, colon);
+        std::string v = line.substr(colon + 1);
+        std::transform(k.begin(), k.end(), k.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        size_t first = v.find_first_not_of(" \t");
+        if (first != std::string::npos) v = v.substr(first); else v.clear();
+        outReq.headers[k] = v;
+    }
+
+    auto it = outReq.headers.find("content-length");
+    if (it != outReq.headers.end()) {
+        try {
+            outContentLength = static_cast<size_t>(std::stoull(it->second));
+        } catch (...) {
+            outContentLength = 0;
+        }
+    }
+    return true;
+}
+
+std::string buildHttpResponse(
+    int statusCode,
+    const std::string& statusText,
+    const std::string& contentType,
+    const std::string& body
+) {
+    std::ostringstream oss;
+    oss << "HTTP/1.1 " << statusCode << " " << statusText << "\r\n"
+        << "Content-Type: " << contentType << "\r\n"
+        << "Content-Length: " << body.size() << "\r\n"
+        << "Access-Control-Allow-Origin: *\r\n"
+        << "Access-Control-Allow-Headers: Content-Type, X-Bridge-Token\r\n"
+        << "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+        << "Connection: close\r\n\r\n"
+        << body;
+    return oss.str();
+}
+
+std::vector<uint8_t> buildTestTsplLabel(
+    int widthMm,
+    int heightMm,
+    int gapMm,
+    const std::string& title,
+    const std::string& sku,
+    const std::string& priceText
+) {
+    std::ostringstream cmd;
+    cmd << "SIZE " << widthMm << " mm," << heightMm << " mm\r\n"
+        << "GAP " << gapMm << " mm,0 mm\r\n"
+        << "DIRECTION 1\r\n"
+        << "DENSITY 10\r\n"
+        << "CLS\r\n"
+        << "TEXT 24,18,\"3\",0,1,1,\"" << title << "\"\r\n"
+        << "BARCODE 24,58,\"128\",82,1,0,2,2,\"" << sku << "\"\r\n"
+        << "TEXT 24,178,\"3\",0,1,1,\"" << priceText << "\"\r\n"
+        << "PRINT 1,1\r\n";
+    std::string s = cmd.str();
+    return std::vector<uint8_t>(s.begin(), s.end());
+}
+
+} // namespace almizan
