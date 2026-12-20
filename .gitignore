@@ -4,6 +4,8 @@ app/build/
 release-assets/
 *.apk
 *.exe
+!downloads/*.apk
+!downloads/*.exe
 windows-bridge/res/bridge_res.o
 windows-bridge/test_protocol
 windows-bridge/bridge_config.ini

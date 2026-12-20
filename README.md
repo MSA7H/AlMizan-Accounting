@@ -4,12 +4,12 @@
 
 ---
 
-## المكونات الجاهزة للتحميل (APK & EXE)
+## التحميل المباشر (APK & EXE — الإصدار v1.1.0)
 
-| الملف | المنصة | الوظيفة |
-|---|---|---|
-| `AlMizan-Accounting-v1.1.0.apk` | Android 8.0+ (API 26–35) | تطبيق النظام المحاسبي المتكامل (قيد مزدوج، فواتير، مخزون، أقساط، تقارير، طباعة A4 و TSPL) |
-| `AlMizan-PrintBridge-Win7-x86.exe` | Windows 7 (32-bit / 64-bit) & Win 8/10/11 | جسر الطباعة المحلي الصامت لطابعات A4 وطابعات الباركود الحرارية TSPL (بدون أي متطلبات خارجية أو .NET) |
+| الملف | المنصة | الحجم | رابط التحميل المباشر |
+|---|---|---|---|
+| `AlMizan-Accounting-v1.1.0.apk` | Android 8.0+ (API 26–35) | 12 MB | [تحميل تطبيق الأندرويد APK](https://github.com/MSA7H/AlMizan-Accounting/raw/v1.1.0/downloads/AlMizan-Accounting-v1.1.0.apk) |
+| `AlMizan-PrintBridge-Win7-x86.exe` | Windows 7 (32-bit / 64-bit) & Win 8/10/11 | 1.2 MB | [تحميل جسر ويندوز 7 (EXE)](https://github.com/MSA7H/AlMizan-Accounting/raw/v1.1.0/downloads/AlMizan-PrintBridge-Win7-x86.exe) |
 
 ---
 
