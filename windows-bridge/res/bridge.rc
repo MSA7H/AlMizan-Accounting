@@ -3,8 +3,8 @@
 1 ICON "app.ico"
 
 1 VERSIONINFO
-FILEVERSION     1,3,1,0
-PRODUCTVERSION  1,3,1,0
+FILEVERSION     1,5,0,0
+PRODUCTVERSION  1,5,0,0
 FILEOS          VOS_NT_WINDOWS32
 FILETYPE        VFT_APP
 BEGIN
@@ -13,12 +13,12 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "CompanyName",      "Al-Mizan Accounting ERP\0"
-            VALUE "FileDescription",  "Al-Mizan Print Bridge (Windows 7 32-bit 600 DPI A4 B&W PDF & TSPL)\0"
-            VALUE "FileVersion",      "1.3.1.0\0"
+            VALUE "FileDescription",  "Al-Mizan Print & Multi-Admin Sync Bridge (Windows 7 32-bit 600 DPI A4/TSPL)\0"
+            VALUE "FileVersion",      "1.5.0.0\0"
             VALUE "InternalName",     "AlMizan-PrintBridge-Win7-x86\0"
             VALUE "OriginalFilename", "AlMizan-PrintBridge-Win7-x86.exe\0"
-            VALUE "ProductName",      "Al-Mizan Accounting Print Bridge\0"
-            VALUE "ProductVersion",   "1.3.1\0"
+            VALUE "ProductName",      "Al-Mizan Accounting Print & Sync Bridge\0"
+            VALUE "ProductVersion",   "1.5.0\0"
         END
     END
     BLOCK "VarFileInfo"

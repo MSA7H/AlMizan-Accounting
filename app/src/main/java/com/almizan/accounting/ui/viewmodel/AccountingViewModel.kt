@@ -5,12 +5,25 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.almizan.accounting.data.local.entity.*
 import com.almizan.accounting.domain.*
+import com.almizan.accounting.util.SyncCodec
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+
+data class SyncUiStatus(
+    val deviceId: String = "",
+    val isSyncing: Boolean = false,
+    val pendingCount: Int = 0,
+    val lastSyncAtMillis: Long = 0L,
+    val lastStatusText: String = "",
+    val hasError: Boolean = false
+)
 
 data class AppUiState(
     val isReady: Boolean = false,
@@ -18,6 +31,7 @@ data class AppUiState(
     val users: List<UserEntity> = emptyList(),
     val activeUser: UserEntity? = null,
     val isUnlocked: Boolean = true,
+    val syncStatus: SyncUiStatus = SyncUiStatus(),
     val accounts: List<AccountEntity> = emptyList(),
     val accountBalances: List<AccountBalance> = emptyList(),
     val journalEntries: List<JournalEntryEntity> = emptyList(),
@@ -43,16 +57,38 @@ class AccountingViewModel(private val repo: AccountingRepository) : ViewModel() 
     val messages: SharedFlow<String> = _message.asSharedFlow()
 
     private val _isInitialized = MutableStateFlow(false)
+    private val _syncMeta = MutableStateFlow(
+        SyncUiStatus(
+            deviceId = repo.deviceStore?.deviceId ?: "LOCAL",
+            lastSyncAtMillis = repo.deviceStore?.lastSyncAtMillis ?: 0L
+        )
+    )
+    private val syncMutex = Mutex()
 
     init {
         viewModelScope.launch {
             repo.ensureInitialized()
             val settings = repo.getSettings()
             val users = repo.usersFlow.first()
-            val defaultAdmin = users.firstOrNull { it.role == UserRole.ADMIN && it.isActive } ?: users.firstOrNull()
+            val savedUsername = repo.deviceStore?.activeUsername.orEmpty()
+            val defaultAdmin = users.firstOrNull { it.username.equals(savedUsername, ignoreCase = true) && it.isActive }
+                ?: users.firstOrNull { it.role == UserRole.ADMIN && it.isActive }
+                ?: users.firstOrNull()
             _activeUser.value = defaultAdmin
+            if (defaultAdmin != null) {
+                repo.deviceStore?.activeUsername = defaultAdmin.username
+            }
             _isUnlocked.value = !settings.pinEnabled
             _isInitialized.value = true
+
+            // Real-time background sync loop (every 4 seconds when sync is enabled)
+            while (isActive) {
+                delay(4_000L)
+                val cfg = repo.getSettings()
+                if (cfg.syncEnabled) {
+                    syncNow(silent = true)
+                }
+            }
         }
     }
 
@@ -110,11 +146,22 @@ class AccountingViewModel(private val repo: AccountingRepository) : ViewModel() 
         ExtraBundle(installments, movements, activeUser, unlocked, ready)
     }
 
+    private val syncStatusFlow = combine(
+        _syncMeta,
+        repo.pendingSyncCountFlow
+    ) { meta, pending ->
+        meta.copy(
+            deviceId = repo.deviceStore?.deviceId ?: meta.deviceId,
+            pendingCount = pending
+        )
+    }
+
     val uiState: StateFlow<AppUiState> = combine(
         ledgerBundleFlow,
         commercialBundleFlow,
-        extraBundleFlow
-    ) { ledger, comm, extra ->
+        extraBundleFlow,
+        syncStatusFlow
+    ) { ledger, comm, extra, syncUi ->
         val balances = AccountingCalculator.computeAccountBalances(ledger.accounts, ledger.entries, ledger.lines)
         val trialBalance = AccountingCalculator.computeTrialBalance(ledger.accounts, ledger.entries, ledger.lines)
         val incomeStatement = AccountingCalculator.computeIncomeStatement(ledger.accounts, ledger.entries, ledger.lines)
@@ -131,9 +178,11 @@ class AccountingViewModel(private val repo: AccountingRepository) : ViewModel() 
             accounts = ledger.accounts
         )
 
-        val resolvedActiveUser = extra.activeUser?.let { current ->
-            ledger.users.find { it.id == current.id } ?: ledger.users.firstOrNull()
-        } ?: ledger.users.firstOrNull()
+        val preferredUsername = extra.activeUser?.username ?: repo.deviceStore?.activeUsername.orEmpty()
+        val resolvedActiveUser = ledger.users.find { it.username.equals(preferredUsername, ignoreCase = true) }
+            ?: extra.activeUser?.let { cur -> ledger.users.find { it.id == cur.id } }
+            ?: ledger.users.firstOrNull { it.role == UserRole.ADMIN && it.isActive }
+            ?: ledger.users.firstOrNull()
 
         AppUiState(
             isReady = extra.ready,
@@ -141,6 +190,7 @@ class AccountingViewModel(private val repo: AccountingRepository) : ViewModel() 
             users = ledger.users,
             activeUser = resolvedActiveUser,
             isUnlocked = extra.isUnlocked || !ledger.settings.pinEnabled,
+            syncStatus = syncUi,
             accounts = ledger.accounts,
             accountBalances = balances,
             journalEntries = ledger.entries,
@@ -259,6 +309,7 @@ class AccountingViewModel(private val repo: AccountingRepository) : ViewModel() 
         val ok = user.pinHash == AccountingCalculator.hashPin(pin)
         if (ok) {
             _activeUser.value = user
+            repo.deviceStore?.activeUsername = user.username
             _isUnlocked.value = true
         }
         return ok
@@ -266,10 +317,11 @@ class AccountingViewModel(private val repo: AccountingRepository) : ViewModel() 
 
     fun switchUser(user: UserEntity) {
         _activeUser.value = user
+        repo.deviceStore?.activeUsername = user.username
         if (uiState.value.settings.pinEnabled) {
             _isUnlocked.value = false
         } else {
-            emitMessage("تم التبديل إلى: ${user.fullName} (${UserRole.labelAr(user.role)})")
+            emitMessage("الأدمن النشط على هذا الجهاز: ${user.fullName} (${UserRole.labelAr(user.role)}) ✓")
         }
     }
 
@@ -279,20 +331,173 @@ class AccountingViewModel(private val repo: AccountingRepository) : ViewModel() 
         }
     }
 
+    // --- Multi-Admin Real-Time Sync ---
+    private fun triggerImmediateSync() {
+        if (!uiState.value.settings.syncEnabled) return
+        viewModelScope.launch {
+            syncNow(silent = true)
+        }
+    }
+
+    fun syncNow(silent: Boolean = false) {
+        viewModelScope.launch {
+            if (!syncMutex.tryLock()) return@launch
+            try {
+                _syncMeta.update { it.copy(isSyncing = true) }
+                repo.syncNow()
+                    .onSuccess { res ->
+                        _syncMeta.update {
+                            it.copy(
+                                isSyncing = false,
+                                lastSyncAtMillis = System.currentTimeMillis(),
+                                lastStatusText = res.message,
+                                hasError = false
+                            )
+                        }
+                        if (!silent) {
+                            emitMessage(res.message)
+                        } else if (res.appliedCount > 0) {
+                            emitMessage("مزامنة فورية: وصلت ${res.appliedCount} حركة جديدة من الأجهزة الأخرى ✓")
+                        }
+                    }
+                    .onFailure { err ->
+                        val msg = err.message ?: "تعذر الاتصال بمركز المزامنة"
+                        _syncMeta.update {
+                            it.copy(
+                                isSyncing = false,
+                                lastStatusText = msg,
+                                hasError = true
+                            )
+                        }
+                        if (!silent) emitMessage(msg)
+                    }
+            } finally {
+                syncMutex.unlock()
+            }
+        }
+    }
+
+    fun publishBaseSnapshotToCloud() {
+        viewModelScope.launch {
+            if (!syncMutex.tryLock()) {
+                emitMessage("المزامنة قيد التنفيذ حالياً، انتظر لحظة...")
+                return@launch
+            }
+            try {
+                _syncMeta.update { it.copy(isSyncing = true, lastStatusText = "جاري رفع النسخة الأساسية...") }
+                repo.publishBaseSnapshot(currentActorName())
+                    .onSuccess { msg ->
+                        _syncMeta.update {
+                            it.copy(
+                                isSyncing = false,
+                                lastSyncAtMillis = System.currentTimeMillis(),
+                                lastStatusText = msg,
+                                hasError = false
+                            )
+                        }
+                        emitMessage(msg)
+                    }
+                    .onFailure { err ->
+                        val msg = err.message ?: "فشل رفع النسخة الأساسية"
+                        _syncMeta.update { it.copy(isSyncing = false, lastStatusText = msg, hasError = true) }
+                        emitMessage(msg)
+                    }
+            } finally {
+                syncMutex.unlock()
+            }
+        }
+    }
+
+    fun pullBaseSnapshotFromCloud() {
+        viewModelScope.launch {
+            if (!syncMutex.tryLock()) {
+                emitMessage("المزامنة قيد التنفيذ حالياً، انتظر لحظة...")
+                return@launch
+            }
+            try {
+                _syncMeta.update { it.copy(isSyncing = true, lastStatusText = "جاري سحب النسخة الأساسية وتوحيد المخزون...") }
+                repo.pullAndApplyBaseSnapshot()
+                    .onSuccess { msg ->
+                        _syncMeta.update {
+                            it.copy(
+                                isSyncing = false,
+                                lastSyncAtMillis = System.currentTimeMillis(),
+                                lastStatusText = msg,
+                                hasError = false
+                            )
+                        }
+                        emitMessage(msg)
+                    }
+                    .onFailure { err ->
+                        val msg = err.message ?: "فشل سحب النسخة الأساسية"
+                        _syncMeta.update { it.copy(isSyncing = false, lastStatusText = msg, hasError = true) }
+                        emitMessage(msg)
+                    }
+            } finally {
+                syncMutex.unlock()
+            }
+        }
+    }
+
+    fun applyPairingQr(rawQr: String, autoPullSnapshot: Boolean = true, onDone: (Boolean) -> Unit = {}) {
+        val cfg = SyncCodec.decodePairingQr(rawQr)
+        if (cfg == null) {
+            emitMessage("رمز QR غير صالح لربط أجهزة الميزان")
+            onDone(false)
+            return
+        }
+        viewModelScope.launch {
+            val current = repo.getSettings()
+            val updated = current.copy(
+                syncEnabled = true,
+                syncMode = cfg.mode,
+                syncShopCode = cfg.shop,
+                bridgeHost = cfg.host.ifBlank { current.bridgeHost },
+                bridgePort = if (cfg.port in 1024..65535) cfg.port else current.bridgePort,
+                bridgeToken = cfg.token,
+                syncCloudUrl = cfg.cloudUrl,
+                syncApiKey = cfg.apiKey,
+                defaultA4Printer = cfg.a4Printer.ifBlank { current.defaultA4Printer },
+                defaultTsplPrinter = cfg.tsplPrinter.ifBlank { current.defaultTsplPrinter }
+            )
+            // Save locally without broadcasting a SETTINGS_UPDATE back to Device 1
+            repo.saveSettings(updated, actorName = currentActorName(), fromSync = true)
+            repo.deviceStore?.resetSyncCursors()
+            emitMessage("تم ربط الجهاز بنجاح مع المحل (${cfg.shop}) ✓")
+            onDone(true)
+            if (autoPullSnapshot) {
+                pullBaseSnapshotFromCloud()
+            } else {
+                syncNow(silent = false)
+            }
+        }
+    }
+
     // --- Settings ---
     fun saveSettings(settings: CompanySettingsEntity) {
         viewModelScope.launch {
-            repo.saveSettings(settings)
-            emitMessage("تم حفظ الإعدادات بنجاح")
+            val prev = repo.getSettings()
+            val targetChanged = prev.syncMode != settings.syncMode ||
+                prev.syncShopCode != settings.syncShopCode ||
+                prev.syncCloudUrl != settings.syncCloudUrl
+            repo.saveSettings(settings, actorName = currentActorName())
+            if (targetChanged) {
+                repo.deviceStore?.resetSyncCursors()
+            }
+            emitMessage("تم حفظ الإعدادات بنجاح ✓")
+            if (settings.syncEnabled) {
+                triggerImmediateSync()
+            }
         }
     }
 
     // --- Accounts ---
     fun addAccount(code: String, nameAr: String, nameEn: String, type: String, currency: String, onSuccess: () -> Unit = {}) {
         viewModelScope.launch {
-            repo.addAccount(code, nameAr, nameEn, type, currency)
+            repo.addAccount(code, nameAr, nameEn, type, currency, actorName = currentActorName())
                 .onSuccess {
                     emitMessage("تم إضافة الحساب ($code) بنجاح")
+                    triggerImmediateSync()
                     onSuccess()
                 }
                 .onFailure { emitMessage(it.message ?: "تعذر إضافة الحساب") }
@@ -301,8 +506,11 @@ class AccountingViewModel(private val repo: AccountingRepository) : ViewModel() 
 
     fun deleteCustomAccount(accountId: Long) {
         viewModelScope.launch {
-            repo.deleteCustomAccount(accountId)
-                .onSuccess { emitMessage("تم حذف الحساب") }
+            repo.deleteCustomAccount(accountId, actorName = currentActorName())
+                .onSuccess {
+                    emitMessage("تم حذف الحساب")
+                    triggerImmediateSync()
+                }
                 .onFailure { emitMessage(it.message ?: "تعذر حذف الحساب") }
         }
     }
@@ -310,10 +518,11 @@ class AccountingViewModel(private val repo: AccountingRepository) : ViewModel() 
     // --- Contacts ---
     fun saveContact(contact: ContactEntity, onSuccess: (ContactEntity) -> Unit = {}) {
         viewModelScope.launch {
-            repo.saveContact(contact)
+            repo.saveContact(contact, actorName = currentActorName())
                 .onSuccess { id ->
                     val saved = if (contact.id == 0L) contact.copy(id = id) else contact
                     emitMessage("تم حفظ بيانات ${saved.name}")
+                    triggerImmediateSync()
                     onSuccess(saved)
                 }
                 .onFailure { emitMessage(it.message ?: "تعذر حفظ الجهة") }
@@ -322,8 +531,11 @@ class AccountingViewModel(private val repo: AccountingRepository) : ViewModel() 
 
     fun deleteContact(contactId: Long) {
         viewModelScope.launch {
-            repo.deleteContact(contactId)
-                .onSuccess { emitMessage("تم حذف الجهة") }
+            repo.deleteContact(contactId, actorName = currentActorName())
+                .onSuccess {
+                    emitMessage("تم حذف الجهة")
+                    triggerImmediateSync()
+                }
                 .onFailure { emitMessage(it.message ?: "تعذر الحذف") }
         }
     }
@@ -331,10 +543,11 @@ class AccountingViewModel(private val repo: AccountingRepository) : ViewModel() 
     // --- Products ---
     fun saveProduct(product: ProductEntity, onSuccess: (ProductEntity) -> Unit = {}) {
         viewModelScope.launch {
-            repo.saveProduct(product)
+            repo.saveProduct(product, actorName = currentActorName())
                 .onSuccess { id ->
                     val saved = if (product.id == 0L) product.copy(id = id) else product
                     emitMessage("تم حفظ الصنف: ${saved.name}")
+                    triggerImmediateSync()
                     onSuccess(saved)
                 }
                 .onFailure { emitMessage(it.message ?: "تعذر حفظ الصنف") }
@@ -346,6 +559,7 @@ class AccountingViewModel(private val repo: AccountingRepository) : ViewModel() 
             repo.adjustStock(productId, delta, notes, currentActorName())
                 .onSuccess {
                     emitMessage("تم تحديث رصيد المخزون وتسجيل القيد")
+                    triggerImmediateSync()
                     onSuccess()
                 }
                 .onFailure { emitMessage(it.message ?: "تعذر تعديل المخزون") }
@@ -392,7 +606,8 @@ class AccountingViewModel(private val repo: AccountingRepository) : ViewModel() 
                 createdBy = currentActorName(),
                 priceTier = priceTier
             ).onSuccess { id ->
-                emitMessage("تم ترحيل ${InvoiceType.labelAr(type)} وتحديث القيود والمخزون ✓")
+                emitMessage("تم ترحيل ${InvoiceType.labelAr(type)} باسم (${currentActorName()}) وتحديث المخزون ✓")
+                triggerImmediateSync()
                 onSuccess(id)
             }.onFailure {
                 emitMessage(it.message ?: "تعذر حفظ الفاتورة")
@@ -405,6 +620,7 @@ class AccountingViewModel(private val repo: AccountingRepository) : ViewModel() 
             repo.voidInvoice(invoiceId, currentActorName())
                 .onSuccess {
                     emitMessage("تم إلغاء الفاتورة وعكس القيد المحاسبي والمخزون")
+                    triggerImmediateSync()
                     onSuccess()
                 }
                 .onFailure { emitMessage(it.message ?: "تعذر إلغاء الفاتورة") }
@@ -444,6 +660,7 @@ class AccountingViewModel(private val repo: AccountingRepository) : ViewModel() 
                 createdBy = currentActorName()
             ).onSuccess {
                 emitMessage("تم حفظ ${VoucherType.labelAr(type)} وترحيل القيد ✓")
+                triggerImmediateSync()
                 onSuccess()
             }.onFailure { emitMessage(it.message ?: "تعذر حفظ السند") }
         }
@@ -454,6 +671,7 @@ class AccountingViewModel(private val repo: AccountingRepository) : ViewModel() 
             repo.payInstallment(installmentId, cashAccountId, currentActorName())
                 .onSuccess {
                     emitMessage("تم تسديد القسط وترحيل السند المحاسبي ✓")
+                    triggerImmediateSync()
                     onSuccess()
                 }
                 .onFailure { emitMessage(it.message ?: "تعذر تسديد القسط") }
@@ -473,6 +691,7 @@ class AccountingViewModel(private val repo: AccountingRepository) : ViewModel() 
             repo.postManualJournalEntry(dateMillis, description, currency, exchangeRate, lines, currentActorName())
                 .onSuccess {
                     emitMessage("تم ترحيل القيد اليومي المتوازن ✓")
+                    triggerImmediateSync()
                     onSuccess()
                 }
                 .onFailure { emitMessage(it.message ?: "تعذر ترحيل القيد") }
@@ -482,9 +701,10 @@ class AccountingViewModel(private val repo: AccountingRepository) : ViewModel() 
     // --- Users ---
     fun saveUser(id: Long, fullName: String, username: String, rawPin: String?, role: String, isActive: Boolean, onSuccess: () -> Unit = {}) {
         viewModelScope.launch {
-            repo.saveUser(id, fullName, username, rawPin, role, isActive)
+            repo.saveUser(id, fullName, username, rawPin, role, isActive, actorName = currentActorName())
                 .onSuccess {
-                    emitMessage("تم حفظ بيانات المستخدم")
+                    emitMessage("تم حفظ بيانات المستخدم ($fullName) ✓")
+                    triggerImmediateSync()
                     onSuccess()
                 }
                 .onFailure { emitMessage(it.message ?: "تعذر حفظ المستخدم") }
@@ -493,8 +713,11 @@ class AccountingViewModel(private val repo: AccountingRepository) : ViewModel() 
 
     fun deleteUser(userId: Long) {
         viewModelScope.launch {
-            repo.deleteUser(userId)
-                .onSuccess { emitMessage("تم حذف المستخدم") }
+            repo.deleteUser(userId, actorName = currentActorName())
+                .onSuccess {
+                    emitMessage("تم حذف المستخدم")
+                    triggerImmediateSync()
+                }
                 .onFailure { emitMessage(it.message ?: "تعذر حذف المستخدم") }
         }
     }
@@ -554,8 +777,9 @@ class AccountingViewModel(private val repo: AccountingRepository) : ViewModel() 
                 labelHeightMm = heightMm.coerceIn(15, 100),
                 labelGapMm = gapMm.coerceIn(1, 10)
             )
-            repo.saveSettings(updated)
+            repo.saveSettings(updated, actorName = currentActorName())
             emitMessage("تم حفظ مقاس الملصق الافتراضي (${updated.labelWidthMm}×${updated.labelHeightMm} مم) ✓")
+            triggerImmediateSync()
         }
     }
 

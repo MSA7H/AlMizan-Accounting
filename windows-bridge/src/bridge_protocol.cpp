@@ -193,6 +193,26 @@ int extractJsonInt(const std::string& json, const std::string& key, int defaultV
     }
 }
 
+int64_t extractJsonInt64(const std::string& json, const std::string& key, int64_t defaultVal) {
+    size_t pos = 0;
+    if (!findJsonValuePos(json, key, pos)) return defaultVal;
+    if (pos < json.size() && json[pos] == '\"') {
+        std::string s;
+        if (parseJsonStringAt(json, pos, s)) {
+            try { return std::stoll(s); } catch (...) { return defaultVal; }
+        }
+    }
+    size_t start = pos;
+    if (pos < json.size() && (json[pos] == '-' || json[pos] == '+')) ++pos;
+    while (pos < json.size() && std::isdigit(static_cast<unsigned char>(json[pos]))) ++pos;
+    if (pos == start) return defaultVal;
+    try {
+        return std::stoll(json.substr(start, pos - start));
+    } catch (...) {
+        return defaultVal;
+    }
+}
+
 std::vector<std::string> extractJsonStringArray(const std::string& json, const std::string& key) {
     std::vector<std::string> result;
     size_t pos = 0;

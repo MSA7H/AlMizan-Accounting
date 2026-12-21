@@ -120,7 +120,8 @@ fun InvoicesScreen(
             }
             val queryOk = normQ.isBlank() ||
                 normalizeArabicSearch(inv.invoiceNumber).contains(normQ) ||
-                normalizeArabicSearch(inv.contactName).contains(normQ)
+                normalizeArabicSearch(inv.contactName).contains(normQ) ||
+                normalizeArabicSearch(inv.createdBy).contains(normQ)
             tabOk && queryOk
         }
     }
@@ -174,7 +175,7 @@ fun InvoicesScreen(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text("بحث برقم الفاتورة أو اسم العميل/المورد...") },
+                placeholder = { Text("بحث برقم الفاتورة أو اسم العميل أو البائع...") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
@@ -246,6 +247,19 @@ fun InvoicesScreen(
                                 )
                             }
                             Spacer(Modifier.height(6.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Default.Badge, contentDescription = null, tint = EmeraldPrimary, modifier = Modifier.size(14.dp))
+                                Text(
+                                    "البائع / الأدمن: ${inv.createdBy.ifBlank { "المدير" }}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = EmeraldPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Spacer(Modifier.height(2.dp))
                             Text(inv.contactName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                             Spacer(Modifier.height(6.dp))
                             Row(
@@ -843,6 +857,61 @@ fun CreateInvoiceScreen(
                             }
                             if (idx < draftItems.lastIndex) {
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Active Seller / Admin (automatically synced from active Admin selected on this device — placed ABOVE Customer!)
+            val activeAdminsList = remember(state.users) { state.users.filter { it.isActive } }
+            Card(
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = EmeraldPrimary.copy(alpha = 0.09f))
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Badge, contentDescription = null, tint = EmeraldPrimary, modifier = Modifier.size(20.dp))
+                        Column {
+                            Text(
+                                if (isSale) "البائع / الأدمن (تلقائي فوق اسم الزبون)" else "المُدخِل / الأدمن",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                "${state.activeUser?.fullName ?: "المدير"} (${UserRole.labelAr(state.activeUser?.role ?: UserRole.ADMIN)})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = EmeraldPrimary
+                            )
+                        }
+                    }
+                    if (activeAdminsList.size > 1 && !state.settings.pinEnabled) {
+                        var adminMenuOpen by remember { mutableStateOf(false) }
+                        Box {
+                            AssistChip(
+                                onClick = { adminMenuOpen = true },
+                                label = { Text("تبديل", style = MaterialTheme.typography.labelSmall) },
+                                leadingIcon = { Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                            )
+                            DropdownMenu(expanded = adminMenuOpen, onDismissRequest = { adminMenuOpen = false }) {
+                                activeAdminsList.forEach { u ->
+                                    DropdownMenuItem(
+                                        text = { Text("${u.fullName} (${UserRole.labelAr(u.role)})") },
+                                        onClick = {
+                                            viewModel.switchUser(u)
+                                            adminMenuOpen = false
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
@@ -1487,7 +1556,23 @@ fun InvoiceDetailScreen(
                             }
                         )
                     }
-                    Text("الجهة: ${invoice.contactName}", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Default.Badge, contentDescription = null, tint = EmeraldPrimary, modifier = Modifier.size(18.dp))
+                        Text(
+                            "${if (invoice.type == InvoiceType.SALE) "البائع / الأدمن" else "المُدخِل / الأدمن"}: ${invoice.createdBy.ifBlank { "المدير" }}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = EmeraldPrimary
+                        )
+                    }
+                    Text(
+                        "${if (invoice.type == InvoiceType.SALE) "العميل" else "المورد / المستورد"}: ${invoice.contactName}",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
                     if (invoice.type == InvoiceType.SALE) {
                         Text("نظام التسعير: ${PriceTier.labelAr(invoice.priceTier)}", style = MaterialTheme.typography.bodySmall, color = InfoBlue, fontWeight = FontWeight.SemiBold)
                     }

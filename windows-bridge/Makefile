@@ -13,11 +13,11 @@ all: $(TARGET)
 res/bridge_res.o: res/bridge.rc res/app.ico
 	$(WINDRES) -I res res/bridge.rc -O coff -o res/bridge_res.o
 
-$(TARGET): src/main.cpp src/win_printer.cpp src/bridge_protocol.cpp src/bridge_protocol.h src/win_printer.h src/web_dashboard.h res/bridge_res.o
-	$(CXX_WIN) $(WIN_FLAGS) src/main.cpp src/win_printer.cpp src/bridge_protocol.cpp res/bridge_res.o -o $(TARGET) $(WIN_LDFLAGS) $(WIN_LIBS)
+$(TARGET): src/main.cpp src/win_printer.cpp src/bridge_protocol.cpp src/sync_hub.cpp src/bridge_protocol.h src/win_printer.h src/sync_hub.h src/web_dashboard.h res/bridge_res.o
+	$(CXX_WIN) $(WIN_FLAGS) src/main.cpp src/win_printer.cpp src/bridge_protocol.cpp src/sync_hub.cpp res/bridge_res.o -o $(TARGET) $(WIN_LDFLAGS) $(WIN_LIBS)
 
 test:
-	$(CXX_HOST) -O2 -std=c++17 -Wall -Wextra src/bridge_protocol.cpp tests/test_protocol.cpp -o test_protocol && ./test_protocol
+	$(CXX_HOST) -O2 -std=c++17 -Wall -Wextra src/bridge_protocol.cpp src/sync_hub.cpp tests/test_protocol.cpp -o test_protocol && ./test_protocol
 
 clean:
 	rm -f $(TARGET) res/bridge_res.o test_protocol

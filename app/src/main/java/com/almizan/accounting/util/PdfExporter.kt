@@ -253,26 +253,30 @@ object PdfExporter {
         }
         var y = drawHeader(canvas, settings, pal, docTitle, typeSubtitle, isInvoice = true)
 
-        // Invoice Info Box
-        canvas.drawRect(margin, y, PAGE_WIDTH - margin, y + 68f, fillPaint(pal.lightBoxBg))
-        canvas.drawRect(margin, y, PAGE_WIDTH - margin, y + 68f, strokePaint(pal.border, if (monochrome) 1.2f else 1f))
+        // Invoice Info Box (with Seller / Active Admin automatically displayed above Customer Name)
+        canvas.drawRect(margin, y, PAGE_WIDTH - margin, y + 86f, fillPaint(pal.lightBoxBg))
+        canvas.drawRect(margin, y, PAGE_WIDTH - margin, y + 86f, strokePaint(pal.border, if (monochrome) 1.2f else 1f))
 
         val rightX = PAGE_WIDTH - margin - 10f
         val leftX = margin + 10f
+        val sellerLabel = if (invoice.type == InvoiceType.SALE) "البائع / الأدمن" else "المُدخِل / الأدمن"
+        val sellerName = invoice.createdBy.ifBlank { "المدير" }
         val partyLabel = if (invoice.type == InvoiceType.SALE) "العميل" else "المستورد / المورد"
-        canvas.drawText("$partyLabel: ${invoice.contactName}", rightX, y + 22f, rightPaint(11f * fs, pal.textDark, true))
-        canvas.drawText("تاريخ الفاتورة: ${Formatters.formatDate(invoice.dateMillis)}", rightX, y + 42f, rightPaint(9.8f * fs, pal.textMuted))
+
+        canvas.drawText("$sellerLabel: $sellerName", rightX, y + 20f, rightPaint(10.6f * fs, pal.primaryAccent, true))
+        canvas.drawText("$partyLabel: ${invoice.contactName}", rightX, y + 40f, rightPaint(11.2f * fs, pal.textDark, true))
+        canvas.drawText("تاريخ الفاتورة: ${Formatters.formatDate(invoice.dateMillis)}", rightX, y + 59f, rightPaint(9.6f * fs, pal.textMuted))
         if (invoice.dueDateMillis != null) {
-            canvas.drawText("تاريخ الاستحقاق: ${Formatters.formatDate(invoice.dueDateMillis)}", rightX, y + 59f, rightPaint(9.5f * fs, pal.textMuted))
+            canvas.drawText("تاريخ الاستحقاق: ${Formatters.formatDate(invoice.dueDateMillis)}", rightX, y + 76f, rightPaint(9.3f * fs, pal.textMuted))
         }
 
-        canvas.drawText("الحالة: ${InvoiceStatus.labelAr(invoice.status)}", leftX, y + 22f, leftPaint(10.8f * fs, pal.primaryAccent, true))
-        canvas.drawText("العملة: ${Formatters.currencyLabelAr(invoice.currency)}", leftX, y + 42f, leftPaint(9.8f * fs, pal.textMuted))
+        canvas.drawText("الحالة: ${InvoiceStatus.labelAr(invoice.status)}", leftX, y + 20f, leftPaint(10.8f * fs, pal.primaryAccent, true))
+        canvas.drawText("العملة: ${Formatters.currencyLabelAr(invoice.currency)}", leftX, y + 40f, leftPaint(9.8f * fs, pal.textMuted))
         if (!invoice.currency.equals(settings.baseCurrency, ignoreCase = true)) {
             canvas.drawText("سعر الصرف: ${Formatters.formatNumber(invoice.exchangeRate)}", leftX, y + 59f, leftPaint(9.2f * fs, pal.textMuted))
         }
 
-        y += 82f
+        y += 98f
 
         fun drawItemsHeader(c: Canvas, topY: Float): Float {
             c.drawRect(margin, topY, PAGE_WIDTH - margin, topY + 26f, fillPaint(pal.tableHeaderBg))

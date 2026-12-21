@@ -10,6 +10,7 @@
 
 #include "bridge_protocol.h"
 #include "win_printer.h"
+#include "sync_hub.h"
 #include "web_dashboard.h"
 
 #include <algorithm>
@@ -45,6 +46,7 @@ constexpr int IDC_STATIC_ADDR = 112;
 
 CRITICAL_SECTION g_lock;
 BridgeConfig g_cfg;
+SyncHub* g_syncHub = nullptr;
 std::deque<std::string> g_logs;
 std::atomic<bool> g_running{true};
 std::atomic<int> g_jobCount{0};
@@ -87,7 +89,7 @@ std::string buildStatusJson() {
     LeaveCriticalSection(&g_lock);
 
     std::ostringstream oss;
-    oss << "{\"ok\":true,\"app\":\"AlMizanPrintBridge\",\"version\":\"1.3.1\",\"os\":\"Windows 32-bit\","
+    oss << "{\"ok\":true,\"app\":\"AlMizanPrintBridge\",\"version\":\"1.5.0\",\"syncHub\":true,\"os\":\"Windows 32-bit\","
         << "\"computerName\":\"" << jsonEscape(pc) << "\","
         << "\"ip\":\"" << jsonEscape(ip) << "\","
         << "\"port\":" << cfg.port << ","
@@ -315,6 +317,81 @@ void handleHttpClient(SOCKET client) {
             appendLog("TEST TSPL FAIL -> " + err);
             response = buildHttpResponse(500, "Internal Server Error", "application/json; charset=utf-8", "{\"ok\":false,\"message\":\"" + jsonEscape(err) + "\"}");
         }
+    } else if (req.method == "POST" && req.path == "/api/sync/push" && g_syncHub) {
+        std::string shopCode = extractJsonString(req.body, "shopCode", "default");
+        SyncHubEvent ev;
+        ev.eventId = extractJsonString(req.body, "eventId", "");
+        ev.deviceId = extractJsonString(req.body, "deviceId", "");
+        ev.actor = extractJsonString(req.body, "actor", "");
+        ev.timestampMs = extractJsonInt64(req.body, "ts", 0);
+        ev.opType = extractJsonString(req.body, "opType", "");
+        ev.payloadBase64 = extractJsonString(req.body, "payloadBase64", "");
+
+        int64_t seq = 0;
+        bool dup = false;
+        if (g_syncHub->pushEvent(shopCode, ev, seq, dup)) {
+            if (!dup) {
+                appendLog("SYNC PUSH #" + std::to_string(seq) + " [" + ev.opType + "] by " + ev.actor);
+            }
+            std::ostringstream oss;
+            oss << "{\"ok\":true,\"seq\":" << seq << ",\"duplicate\":" << (dup ? "true" : "false") << "}";
+            response = buildHttpResponse(200, "OK", "application/json; charset=utf-8", oss.str());
+        } else {
+            response = buildHttpResponse(400, "Bad Request", "application/json; charset=utf-8", "{\"ok\":false,\"message\":\"بيانات حدث المزامنة غير مكتملة\"}");
+        }
+    } else if (req.method == "POST" && req.path == "/api/sync/pull" && g_syncHub) {
+        std::string shopCode = extractJsonString(req.body, "shopCode", "default");
+        int64_t sinceSeq = extractJsonInt64(req.body, "since", 0);
+        int limit = std::max(1, std::min(extractJsonInt(req.body, "limit", 100), 250));
+        int64_t latestSeq = 0;
+        auto events = g_syncHub->pullEvents(shopCode, sinceSeq, static_cast<size_t>(limit), latestSeq);
+        auto snap = g_syncHub->loadSnapshot(shopCode);
+
+        std::ostringstream oss;
+        oss << "{\"ok\":true,\"latestSeq\":" << latestSeq
+            << ",\"hasSnapshot\":" << (snap.exists ? "true" : "false")
+            << ",\"snapshotId\":\"" << jsonEscape(snap.snapshotId) << "\""
+            << ",\"snapshotSeq\":" << snap.snapshotSeq
+            << ",\"events\":[";
+        for (size_t i = 0; i < events.size(); ++i) {
+            if (i > 0) oss << ",";
+            const auto& e = events[i];
+            oss << "{\"seq\":" << e.seq
+                << ",\"eventId\":\"" << jsonEscape(e.eventId) << "\""
+                << ",\"deviceId\":\"" << jsonEscape(e.deviceId) << "\""
+                << ",\"actor\":\"" << jsonEscape(e.actor) << "\""
+                << ",\"ts\":" << e.timestampMs
+                << ",\"opType\":\"" << jsonEscape(e.opType) << "\""
+                << ",\"payloadBase64\":\"" << jsonEscape(e.payloadBase64) << "\"}";
+        }
+        oss << "]}";
+        response = buildHttpResponse(200, "OK", "application/json; charset=utf-8", oss.str());
+    } else if (req.method == "POST" && req.path == "/api/sync/snapshot" && g_syncHub) {
+        std::string shopCode = extractJsonString(req.body, "shopCode", "default");
+        std::string snapId = extractJsonString(req.body, "snapshotId", "");
+        std::string actor = extractJsonString(req.body, "actor", "");
+        int64_t ts = extractJsonInt64(req.body, "ts", 0);
+        std::string backupB64 = extractJsonString(req.body, "backupBase64", "");
+        int64_t snapSeq = 0;
+        if (g_syncHub->saveSnapshot(shopCode, snapId, actor, ts, backupB64, snapSeq)) {
+            appendLog("SYNC SNAPSHOT SAVED (" + shopCode + ") seq=" + std::to_string(snapSeq) + " by " + actor);
+            std::ostringstream oss;
+            oss << "{\"ok\":true,\"snapshotId\":\"" << jsonEscape(snapId) << "\",\"snapshotSeq\":" << snapSeq << "}";
+            response = buildHttpResponse(200, "OK", "application/json; charset=utf-8", oss.str());
+        } else {
+            response = buildHttpResponse(400, "Bad Request", "application/json; charset=utf-8", "{\"ok\":false,\"message\":\"تعذر حفظ نسخة المزامنة الأساسية\"}");
+        }
+    } else if (req.method == "POST" && req.path == "/api/sync/snapshot-get" && g_syncHub) {
+        std::string shopCode = extractJsonString(req.body, "shopCode", "default");
+        auto snap = g_syncHub->loadSnapshot(shopCode);
+        std::ostringstream oss;
+        oss << "{\"ok\":true,\"hasSnapshot\":" << (snap.exists ? "true" : "false")
+            << ",\"snapshotId\":\"" << jsonEscape(snap.snapshotId) << "\""
+            << ",\"snapshotSeq\":" << snap.snapshotSeq
+            << ",\"actor\":\"" << jsonEscape(snap.actor) << "\""
+            << ",\"ts\":" << snap.timestampMs
+            << ",\"backupBase64\":\"" << jsonEscape(snap.backupBase64) << "\"}";
+        response = buildHttpResponse(200, "OK", "application/json; charset=utf-8", oss.str());
     } else {
         response = buildHttpResponse(404, "Not Found", "application/json; charset=utf-8", "{\"ok\":false,\"message\":\"Endpoint not found\"}");
     }
@@ -414,7 +491,7 @@ DWORD WINAPI udpDiscoveryThread(LPVOID) {
             LeaveCriticalSection(&g_lock);
 
             std::ostringstream reply;
-            reply << "{\"app\":\"AlMizanPrintBridge\",\"version\":\"1.3.1\","
+            reply << "{\"app\":\"AlMizanPrintBridge\",\"version\":\"1.5.0\",\"syncHub\":true,"
                   << "\"host\":\"" << jsonEscape(getComputerNameUtf8()) << "\","
                   << "\"ip\":\"" << jsonEscape(getLocalLanIpUtf8()) << "\","
                   << "\"port\":" << cfg.port << ","
@@ -675,6 +752,15 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
     g_cfg = loadBridgeConfig();
     saveBridgeConfig(g_cfg);
 
+    {
+        wchar_t exePath[MAX_PATH] = {0};
+        GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+        std::wstring p(exePath);
+        size_t sl = p.find_last_of(L"\\/");
+        std::wstring dir = (sl != std::wstring::npos) ? p.substr(0, sl + 1) : L"";
+        g_syncHub = new SyncHub(wideToUtf8(dir + L"sync_data"));
+    }
+
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(WNDCLASSEXW);
     wc.lpfnWndProc = MainWndProc;
@@ -688,7 +774,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
     g_mainWnd = CreateWindowExW(
         0,
         wc.lpszClassName,
-        L"جسر طباعة الميزان — Windows 7 (32-bit) A4 & TSPL",
+        L"جسر طباعة ومزامنة الميزان v1.5 — Windows 7 (32-bit) A4 / TSPL / Multi-Admin Sync",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
         CW_USEDEFAULT, CW_USEDEFAULT, 592, 488,
         nullptr, nullptr, hInstance, nullptr
@@ -713,6 +799,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
     if (hHttp) { WaitForSingleObject(hHttp, 1500); CloseHandle(hHttp); }
     if (hUdp) { WaitForSingleObject(hUdp, 1500); CloseHandle(hUdp); }
 
+    delete g_syncHub;
+    g_syncHub = nullptr;
     Gdiplus::GdiplusShutdown(gdiplusToken);
     WSACleanup();
     CoUninitialize();

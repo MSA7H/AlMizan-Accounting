@@ -22,6 +22,18 @@ object UserRole {
     fun canVoidOrDelete(role: String): Boolean = role == ADMIN
 }
 
+object SyncMode {
+    const val WINDOWS_BRIDGE = "WINDOWS_BRIDGE"
+    const val SUPABASE = "SUPABASE"
+    const val FIREBASE_RTDB = "FIREBASE_RTDB"
+
+    fun labelAr(mode: String): String = when (mode) {
+        SUPABASE -> "سحابة Supabase المجانية (عبر الإنترنت)"
+        FIREBASE_RTDB -> "سحابة Firebase RTDB (عبر الإنترنت)"
+        else -> "جسر ويندوز 7 (داخل شبكة المحل)"
+    }
+}
+
 @Entity(tableName = "company_settings")
 data class CompanySettingsEntity(
     @PrimaryKey val id: Int = 1,
@@ -69,7 +81,13 @@ data class CompanySettingsEntity(
     val invoiceShowRemaining: Boolean = true,
     val invoiceShowSignatureLine: Boolean = true,
     val invoiceShowTaxNumber: Boolean = true,
-    val invoiceCopiesDefault: Int = 1
+    val invoiceCopiesDefault: Int = 1,
+    // Multi-Admin Cloud & LAN Real-Time Synchronization
+    val syncEnabled: Boolean = false,
+    val syncMode: String = SyncMode.WINDOWS_BRIDGE,
+    val syncShopCode: String = "almizan_shop",
+    val syncCloudUrl: String = "",
+    val syncApiKey: String = ""
 )
 
 @Entity(
@@ -84,4 +102,23 @@ data class UserEntity(
     val role: String = UserRole.ADMIN,
     val isActive: Boolean = true,
     val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "sync_outbox",
+    indices = [Index(value = ["pushed"]), Index(value = ["timestampMillis"])]
+)
+data class SyncOutboxEntity(
+    @PrimaryKey val eventId: String,
+    val opType: String,
+    val actorName: String,
+    val timestampMillis: Long,
+    val payloadJson: String,
+    val pushed: Boolean = false
+)
+
+@Entity(tableName = "applied_sync_events")
+data class AppliedSyncEventEntity(
+    @PrimaryKey val eventId: String,
+    val appliedAtMillis: Long = System.currentTimeMillis()
 )

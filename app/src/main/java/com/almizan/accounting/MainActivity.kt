@@ -226,7 +226,8 @@ private fun AlMizanRoot(
                         },
                         onOpenSettings = { subScreen = SubScreen.SETTINGS },
                         onLoadDemoData = { viewModel.loadDemoData() },
-                        onLockApp = { viewModel.lockApp() }
+                        onLockApp = { viewModel.lockApp() },
+                        onSyncNow = { viewModel.syncNow(silent = false) }
                     )
                     MainTab.INVOICES -> InvoicesScreen(
                         state = state,
@@ -360,8 +361,8 @@ private fun MoreHubScreen(
             item {
                 MoreMenuTile(
                     icon = Icons.Default.Settings,
-                    title = "الإعدادات، QR التلغرام، وجسر ويندوز 7",
-                    subtitle = "بيانات الشركة، رابط QR التلغرام، جسر A4/TSPL، العملات، الصلاحيات، والنسخ الاحتياطي",
+                    title = "الإعدادات، الأدمنية، والمزامنة السحابية",
+                    subtitle = "مزامنة 3+ أجهزة، إضافة أدمنية، ربط QR، جسر ويندوز 7، وبيانات الشركة",
                     color = GoldAccent,
                     onClick = onOpenSettings
                 )
@@ -383,8 +384,8 @@ private fun MoreHubScreen(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
                 ) {
                     Column(modifier = Modifier.fillMaxWidth().padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("نظام الميزان للمحاسبة المتكامل v1.4", fontWeight = FontWeight.Bold, color = EmeraldPrimary)
-                        Text("وحدات تعبئة (قطعة/درزن/كارتون) • بيع مختلط • QR مزدوج للفاتورة • 600 DPI • بحث فوري", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("نظام الميزان للمحاسبة المتكامل v1.5", fontWeight = FontWeight.Bold, color = EmeraldPrimary)
+                        Text("تعدد الأدمنية • مزامنة فورية (جسر Win7 + سحابة مجانية) • اسم البائع بالفاتورة • 600 DPI", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }

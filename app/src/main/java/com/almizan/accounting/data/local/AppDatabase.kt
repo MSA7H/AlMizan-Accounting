@@ -22,9 +22,11 @@ import com.almizan.accounting.data.local.entity.*
         InstallmentEntity::class,
         StockMovementEntity::class,
         CompanySettingsEntity::class,
-        UserEntity::class
+        UserEntity::class,
+        SyncOutboxEntity::class,
+        AppliedSyncEventEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -37,6 +39,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun installmentDao(): InstallmentDao
     abstract fun stockMovementDao(): StockMovementDao
     abstract fun settingsDao(): SettingsDao
+    abstract fun syncDao(): SyncDao
 
     companion object {
         @Volatile
@@ -104,13 +107,47 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE company_settings ADD COLUMN syncEnabled INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE company_settings ADD COLUMN syncMode TEXT NOT NULL DEFAULT 'WINDOWS_BRIDGE'")
+                db.execSQL("ALTER TABLE company_settings ADD COLUMN syncShopCode TEXT NOT NULL DEFAULT 'almizan_shop'")
+                db.execSQL("ALTER TABLE company_settings ADD COLUMN syncCloudUrl TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE company_settings ADD COLUMN syncApiKey TEXT NOT NULL DEFAULT ''")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS sync_outbox (
+                        eventId TEXT NOT NULL PRIMARY KEY,
+                        opType TEXT NOT NULL,
+                        actorName TEXT NOT NULL,
+                        timestampMillis INTEGER NOT NULL,
+                        payloadJson TEXT NOT NULL,
+                        pushed INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_sync_outbox_pushed ON sync_outbox(pushed)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_sync_outbox_timestampMillis ON sync_outbox(timestampMillis)")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS applied_sync_events (
+                        eventId TEXT NOT NULL PRIMARY KEY,
+                        appliedAtMillis INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     "almizan_accounting.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }

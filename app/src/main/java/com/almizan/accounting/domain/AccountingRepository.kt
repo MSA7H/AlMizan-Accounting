@@ -3,10 +3,13 @@ package com.almizan.accounting.domain
 import androidx.room.withTransaction
 import com.almizan.accounting.data.local.AppDatabase
 import com.almizan.accounting.data.local.DatabaseSeeder
+import com.almizan.accounting.data.local.DeviceIdentityStore
 import com.almizan.accounting.data.local.entity.*
+import com.almizan.accounting.util.*
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
 import kotlinx.coroutines.flow.Flow
+import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -27,7 +30,10 @@ data class BackupPayload(
     val stockMovements: List<StockMovementEntity>
 )
 
-class AccountingRepository(private val db: AppDatabase) {
+class AccountingRepository(
+    private val db: AppDatabase,
+    val deviceStore: DeviceIdentityStore? = null
+) {
 
     private val accountDao = db.accountDao()
     private val journalDao = db.journalDao()
@@ -38,8 +44,10 @@ class AccountingRepository(private val db: AppDatabase) {
     private val installmentDao = db.installmentDao()
     private val stockMovementDao = db.stockMovementDao()
     private val settingsDao = db.settingsDao()
+    private val syncDao = db.syncDao()
 
     private val gson: Gson = GsonBuilder().setPrettyPrinting().create()
+    private val compactGson: Gson = Gson()
 
     // Reactive streams
     val accountsFlow: Flow<List<AccountEntity>> = accountDao.observeAll()
@@ -54,6 +62,7 @@ class AccountingRepository(private val db: AppDatabase) {
     val stockMovementsFlow: Flow<List<StockMovementEntity>> = stockMovementDao.observeAll()
     val settingsFlow: Flow<CompanySettingsEntity?> = settingsDao.observeSettings()
     val usersFlow: Flow<List<UserEntity>> = settingsDao.observeUsers()
+    val pendingSyncCountFlow: Flow<Int> = syncDao.observePendingCount()
 
     suspend fun ensureInitialized() {
         db.withTransaction {
@@ -73,8 +82,20 @@ class AccountingRepository(private val db: AppDatabase) {
         return settingsDao.getSettings() ?: CompanySettingsEntity().also { settingsDao.upsert(it) }
     }
 
-    suspend fun saveSettings(settings: CompanySettingsEntity) {
-        settingsDao.upsert(settings.copy(id = 1))
+    suspend fun saveSettings(
+        settings: CompanySettingsEntity,
+        actorName: String = "المدير",
+        fromSync: Boolean = false
+    ) {
+        val normalized = settings.copy(id = 1)
+        settingsDao.upsert(normalized)
+        if (!fromSync && normalized.syncEnabled) {
+            enqueueSyncEvent(
+                opType = SyncOpType.SETTINGS_UPDATE,
+                actorName = actorName,
+                payload = SyncCodec.toSharedSettingsPayload(normalized)
+            )
+        }
     }
 
     // --- Accounts ---
@@ -83,14 +104,21 @@ class AccountingRepository(private val db: AppDatabase) {
         nameAr: String,
         nameEn: String,
         type: String,
-        currency: String
+        currency: String,
+        actorName: String = "المدير",
+        fromSync: Boolean = false
     ): Result<Long> = runCatching {
         require(code.isNotBlank()) { "رمز الحساب مطلوب" }
         require(nameAr.isNotBlank()) { "اسم الحساب مطلوب" }
-        require(accountDao.getByCode(code.trim()) == null) { "رمز الحساب مستخدم مسبقاً" }
-        accountDao.insert(
+        val cleanCode = code.trim()
+        val existing = accountDao.getByCode(cleanCode)
+        if (existing != null) {
+            if (fromSync) return@runCatching existing.id
+            error("رمز الحساب مستخدم مسبقاً")
+        }
+        val id = accountDao.insert(
             AccountEntity(
-                code = code.trim(),
+                code = cleanCode,
                 nameAr = nameAr.trim(),
                 nameEn = nameEn.trim(),
                 type = type,
@@ -98,35 +126,96 @@ class AccountingRepository(private val db: AppDatabase) {
                 isSystem = false
             )
         )
+        if (!fromSync) {
+            enqueueSyncEvent(
+                opType = SyncOpType.ACCOUNT_CREATE,
+                actorName = actorName,
+                payload = AccountCreateSyncPayload(cleanCode, nameAr.trim(), nameEn.trim(), type, currency)
+            )
+        }
+        id
     }
 
-    suspend fun deleteCustomAccount(accountId: Long): Result<Unit> = runCatching {
+    suspend fun deleteCustomAccount(
+        accountId: Long,
+        actorName: String = "المدير",
+        fromSync: Boolean = false
+    ): Result<Unit> = runCatching {
+        val acc = accountDao.getById(accountId) ?: return@runCatching
         val hasLines = journalDao.getAllLines().any { it.accountId == accountId }
         require(!hasLines) { "لا يمكن حذف حساب يحتوي على قيود محاسبية" }
         accountDao.deleteCustomById(accountId)
+        if (!fromSync) {
+            enqueueSyncEvent(
+                opType = SyncOpType.ACCOUNT_DELETE,
+                actorName = actorName,
+                payload = AccountDeleteSyncPayload(code = acc.code)
+            )
+        }
     }
 
     // --- Contacts ---
-    suspend fun saveContact(contact: ContactEntity): Result<Long> = runCatching {
+    suspend fun saveContact(
+        contact: ContactEntity,
+        actorName: String = "المدير",
+        fromSync: Boolean = false
+    ): Result<Long> = runCatching {
         require(contact.name.isNotBlank()) { "الاسم مطلوب" }
-        if (contact.id == 0L) {
+        val previous = if (contact.id != 0L) contactDao.getById(contact.id) else null
+        val id = if (contact.id == 0L) {
             contactDao.insert(contact)
         } else {
             contactDao.update(contact)
             contact.id
         }
+        if (!fromSync) {
+            enqueueSyncEvent(
+                opType = SyncOpType.CONTACT_UPSERT,
+                actorName = actorName,
+                payload = ContactSyncPayload(
+                    isNew = previous == null,
+                    previousName = previous?.name ?: "",
+                    previousType = previous?.type ?: "",
+                    name = contact.name.trim(),
+                    type = contact.type,
+                    phone = contact.phone,
+                    address = contact.address,
+                    email = contact.email,
+                    notes = contact.notes,
+                    creditLimit = contact.creditLimit,
+                    openingBalanceBase = if (previous == null) contact.balanceBase else 0.0
+                )
+            )
+        }
+        id
     }
 
-    suspend fun deleteContact(contactId: Long): Result<Unit> = runCatching {
+    suspend fun deleteContact(
+        contactId: Long,
+        actorName: String = "المدير",
+        fromSync: Boolean = false
+    ): Result<Unit> = runCatching {
         val contact = contactDao.getById(contactId) ?: return@runCatching
         require(abs(contact.balanceBase) < 0.01) { "لا يمكن حذف جهة لديها رصيد غير صفري" }
         contactDao.deleteById(contactId)
+        if (!fromSync) {
+            enqueueSyncEvent(
+                opType = SyncOpType.CONTACT_DELETE,
+                actorName = actorName,
+                payload = ContactDeleteSyncPayload(name = contact.name, type = contact.type)
+            )
+        }
     }
 
     // --- Products & Inventory ---
-    suspend fun saveProduct(product: ProductEntity): Result<Long> = runCatching {
+    suspend fun saveProduct(
+        product: ProductEntity,
+        actorName: String = "المدير",
+        fromSync: Boolean = false
+    ): Result<Long> = runCatching {
         require(product.name.isNotBlank()) { "اسم المنتج مطلوب" }
-        if (product.id == 0L) {
+        val previous = if (product.id != 0L) productDao.getById(product.id) else null
+        val savedId = if (product.id == 0L) {
             val id = productDao.insert(product)
             if (product.stockQuantity > 0.0 && product.purchasePrice > 0.0) {
                 // Record opening stock movement and balanced opening capital entry
@@ -141,7 +230,7 @@ class AccountingRepository(private val db: AppDatabase) {
                     referenceId = id,
                     currency = settings.baseCurrency,
                     exchangeRate = settings.exchangeRate,
-                    createdBy = "النظام",
+                    createdBy = actorName,
                     lines = listOf(
                         JournalLineDraft(accountId = invAcc.id, debit = value, foreignAmount = value, currency = settings.baseCurrency, memo = "مخزون افتتاحي ${product.name}"),
                         JournalLineDraft(accountId = capAcc.id, credit = value, foreignAmount = value, currency = settings.baseCurrency, memo = "رأس مال افتتاحي")
@@ -165,20 +254,59 @@ class AccountingRepository(private val db: AppDatabase) {
             productDao.update(product)
             product.id
         }
+
+        if (!fromSync) {
+            val stockDelta = if (previous != null) {
+                AccountingCalculator.round2(product.stockQuantity - previous.stockQuantity)
+            } else {
+                0.0
+            }
+            enqueueSyncEvent(
+                opType = SyncOpType.PRODUCT_UPSERT,
+                actorName = actorName,
+                payload = ProductSyncPayload(
+                    isNew = previous == null,
+                    previousSku = previous?.sku ?: "",
+                    previousName = previous?.name ?: "",
+                    sku = product.sku.trim(),
+                    name = product.name.trim(),
+                    category = product.category,
+                    unit = product.unit,
+                    purchasePrice = product.purchasePrice,
+                    wholesalePrice = product.wholesalePrice,
+                    salePrice = product.salePrice,
+                    importerName = product.importerName,
+                    importCostUsd = product.importCostUsd,
+                    openingStock = if (previous == null) product.stockQuantity else 0.0,
+                    stockDelta = stockDelta,
+                    minStockLevel = product.minStockLevel,
+                    midUnitName = product.midUnitName,
+                    midUnitFactor = product.midUnitFactor,
+                    largeUnitName = product.largeUnitName,
+                    largeUnitFactor = product.largeUnitFactor,
+                    largeUnitContainsMid = product.largeUnitContainsMid,
+                    isActive = product.isActive
+                )
+            )
+        }
+        savedId
     }
 
     suspend fun adjustStock(
         productId: Long,
         quantityDelta: Double,
         notes: String,
-        createdBy: String
+        createdBy: String,
+        fromSync: Boolean = false
     ): Result<Unit> = runCatching {
         require(abs(quantityDelta) > 0.0001) { "أدخل كمية التسوية" }
         db.withTransaction {
             val product = productDao.getById(productId) ?: error("المنتج غير موجود")
             val newQty = AccountingCalculator.round2(product.stockQuantity + quantityDelta)
-            require(newQty >= 0.0) { "الكمية بعد التسوية لا يمكن أن تكون سالبة" }
-            productDao.update(product.copy(stockQuantity = newQty))
+            if (!fromSync) {
+                require(newQty >= 0.0) { "الكمية بعد التسوية لا يمكن أن تكون سالبة" }
+            }
+            productDao.update(product.copy(stockQuantity = newQty.coerceAtLeast(0.0)))
 
             val settings = getSettings()
             val movementType = if (quantityDelta > 0) StockMovementType.ADJUSTMENT_IN else StockMovementType.ADJUSTMENT_OUT
@@ -222,6 +350,20 @@ class AccountingRepository(private val db: AppDatabase) {
                     lines = lines
                 )
             }
+
+            if (!fromSync) {
+                enqueueSyncEvent(
+                    opType = SyncOpType.STOCK_ADJUST,
+                    actorName = createdBy,
+                    payload = StockAdjustSyncPayload(
+                        productSku = product.sku,
+                        productName = product.name,
+                        quantityDelta = quantityDelta,
+                        notes = notes,
+                        createdBy = createdBy
+                    )
+                )
+            }
         }
     }
 
@@ -232,12 +374,14 @@ class AccountingRepository(private val db: AppDatabase) {
         currency: String,
         exchangeRate: Double,
         lines: List<JournalLineDraft>,
-        createdBy: String
+        createdBy: String,
+        forcedEntryNumber: String? = null,
+        fromSync: Boolean = false
     ): Result<Long> = runCatching {
         require(description.isNotBlank()) { "وصف القيد مطلوب" }
         require(AccountingCalculator.isBalanced(lines)) { "القيد غير متوازن: يجب أن يساوي إجمالي المدين إجمالي الدائن" }
         db.withTransaction {
-            postJournalInternal(
+            val entryId = postJournalInternal(
                 dateMillis = dateMillis,
                 description = description.trim(),
                 referenceType = "MANUAL",
@@ -245,8 +389,42 @@ class AccountingRepository(private val db: AppDatabase) {
                 currency = currency,
                 exchangeRate = exchangeRate,
                 createdBy = createdBy,
-                lines = lines
+                lines = lines,
+                forcedEntryNumber = forcedEntryNumber
             )
+            if (!fromSync) {
+                val savedEntry = journalDao.getEntryById(entryId)
+                val syncLines = lines.mapNotNull { l ->
+                    val acc = accountDao.getById(l.accountId) ?: return@mapNotNull null
+                    val contact = l.contactId?.let { contactDao.getById(it) }
+                    JournalLineSyncPayload(
+                        accountCode = acc.code,
+                        debit = l.debit,
+                        credit = l.credit,
+                        foreignAmount = l.foreignAmount,
+                        currency = l.currency,
+                        memo = l.memo,
+                        contactName = contact?.name ?: "",
+                        contactType = contact?.type ?: ""
+                    )
+                }
+                if (savedEntry != null && syncLines.isNotEmpty()) {
+                    enqueueSyncEvent(
+                        opType = SyncOpType.JOURNAL_MANUAL,
+                        actorName = createdBy,
+                        payload = JournalManualSyncPayload(
+                            entryNumber = savedEntry.entryNumber,
+                            dateMillis = dateMillis,
+                            description = description.trim(),
+                            currency = currency,
+                            exchangeRate = exchangeRate,
+                            createdBy = createdBy,
+                            lines = syncLines
+                        )
+                    )
+                }
+            }
+            entryId
         }
     }
 
@@ -268,7 +446,9 @@ class AccountingRepository(private val db: AppDatabase) {
         installmentCount: Int = 0,
         installmentIntervalDays: Int = 30,
         createdBy: String = "المدير",
-        priceTier: String = PriceTier.RETAIL
+        priceTier: String = PriceTier.RETAIL,
+        forcedInvoiceNumber: String? = null,
+        fromSync: Boolean = false
     ): Result<Long> = runCatching {
         require(items.isNotEmpty()) { "أضف منتجاً واحداً على الأقل للفاتورة" }
         db.withTransaction {
@@ -287,9 +467,13 @@ class AccountingRepository(private val db: AppDatabase) {
                 error("يرجى اختيار عميل أو مورد للفواتير الآجلة أو المدفوعة جزئياً")
             }
 
-            val seq = invoiceDao.countByType(type) + 1
-            val prefix = if (type == InvoiceType.SALE) "INV" else "PUR"
-            val invoiceNumber = "$prefix-${seq.toString().padStart(4, '0')}"
+            val invoiceNumber = if (!forcedInvoiceNumber.isNullOrBlank()) {
+                val existing = invoiceDao.getByNumber(forcedInvoiceNumber)
+                if (existing != null) return@withTransaction existing.id
+                forcedInvoiceNumber
+            } else {
+                generateUniqueInvoiceNumber(type, settings.syncEnabled)
+            }
 
             val arAcc = requireAccount(SystemAccountCode.ACCOUNTS_RECEIVABLE)
             val apAcc = requireAccount(SystemAccountCode.ACCOUNTS_PAYABLE)
@@ -345,12 +529,13 @@ class AccountingRepository(private val db: AppDatabase) {
 
             require(AccountingCalculator.isBalanced(journalLines)) { "خطأ داخلي: القيد المحاسبي للفاتورة غير متوازن" }
 
+            val resolvedContactName = contactName.ifBlank { if (type == InvoiceType.SALE) "عميل نقدي" else "مورد نقدي" }
             val invoiceId = invoiceDao.insertInvoice(
                 InvoiceEntity(
                     invoiceNumber = invoiceNumber,
                     type = type,
                     contactId = contactId,
-                    contactName = contactName.ifBlank { if (type == InvoiceType.SALE) "عميل نقدي" else "مورد نقدي" },
+                    contactName = resolvedContactName,
                     dateMillis = dateMillis,
                     dueDateMillis = dueDateMillis,
                     currency = currency,
@@ -392,7 +577,7 @@ class AccountingRepository(private val db: AppDatabase) {
             // Post journal entry linked to invoice
             val entryId = postJournalInternal(
                 dateMillis = dateMillis,
-                description = "${InvoiceType.labelAr(type)} رقم $invoiceNumber - $contactName",
+                description = "${InvoiceType.labelAr(type)} رقم $invoiceNumber - $resolvedContactName",
                 referenceType = "INVOICE",
                 referenceId = invoiceId,
                 currency = currency,
@@ -405,9 +590,21 @@ class AccountingRepository(private val db: AppDatabase) {
             invoiceDao.updateInvoice(savedInvoice.copy(journalEntryId = entryId))
 
             // Update Inventory Stock & Weighted Average Cost
+            val syncItems = mutableListOf<InvoiceItemSyncPayload>()
             for (item in resolvedItems) {
-                val prodId = item.productId ?: continue
-                val prod = productDao.getById(prodId) ?: continue
+                val prod = item.productId?.let { productDao.getById(it) }
+                syncItems.add(
+                    InvoiceItemSyncPayload(
+                        productSku = prod?.sku ?: "",
+                        productName = item.productName,
+                        unit = item.unit,
+                        quantity = item.quantity,
+                        unitPrice = item.unitPrice,
+                        costPriceBase = item.costPriceBase,
+                        quantityDisplay = item.quantityDisplay
+                    )
+                )
+                if (prod == null) continue
                 if (type == InvoiceType.SALE) {
                     val newStock = AccountingCalculator.round2(prod.stockQuantity - item.quantity)
                     productDao.update(prod.copy(stockQuantity = newStock))
@@ -420,7 +617,7 @@ class AccountingRepository(private val db: AppDatabase) {
                             quantityDelta = -item.quantity,
                             unitCostBase = item.costPriceBase,
                             referenceNumber = invoiceNumber,
-                            notes = "مبيعات إلى $contactName"
+                            notes = "مبيعات إلى $resolvedContactName"
                         )
                     )
                 } else {
@@ -441,7 +638,7 @@ class AccountingRepository(private val db: AppDatabase) {
                             quantityDelta = item.quantity,
                             unitCostBase = item.costPriceBase,
                             referenceNumber = invoiceNumber,
-                            notes = "مشتريات من $contactName"
+                            notes = "مشتريات من $resolvedContactName"
                         )
                     )
                 }
@@ -459,7 +656,7 @@ class AccountingRepository(private val db: AppDatabase) {
                     invoiceId = invoiceId,
                     invoiceNumber = invoiceNumber,
                     contactId = contactId,
-                    contactName = contactName,
+                    contactName = resolvedContactName,
                     type = if (type == InvoiceType.SALE) "RECEIVABLE" else "PAYABLE",
                     totalRemainingAmount = calc.remainingAmount,
                     count = installmentCount,
@@ -472,14 +669,51 @@ class AccountingRepository(private val db: AppDatabase) {
                 installmentDao.insertAll(installments)
             }
 
+            if (!fromSync) {
+                val contactEntity = contactId?.let { contactDao.getById(it) }
+                val payAcc = accountDao.getById(paymentAccountId)
+                enqueueSyncEvent(
+                    opType = SyncOpType.INVOICE_CREATE,
+                    actorName = createdBy,
+                    payload = InvoiceCreateSyncPayload(
+                        invoiceNumber = invoiceNumber,
+                        type = type,
+                        contactName = contactEntity?.name ?: resolvedContactName,
+                        contactType = contactEntity?.type ?: if (type == InvoiceType.SALE) ContactType.CUSTOMER else ContactType.SUPPLIER,
+                        hasContact = contactEntity != null,
+                        dateMillis = dateMillis,
+                        dueDateMillis = dueDateMillis,
+                        currency = currency,
+                        exchangeRate = exchangeRate,
+                        items = syncItems,
+                        discountAmount = discountAmount,
+                        taxRatePercent = taxRatePercent,
+                        paidAmount = paidAmount,
+                        paymentAccountCode = payAcc?.code ?: SystemAccountCode.CASH_IQD,
+                        notes = notes.trim(),
+                        installmentCount = installmentCount,
+                        installmentIntervalDays = installmentIntervalDays,
+                        createdBy = createdBy,
+                        priceTier = priceTier
+                    )
+                )
+            }
+
             invoiceId
         }
     }
 
-    suspend fun voidInvoice(invoiceId: Long, createdBy: String): Result<Unit> = runCatching {
+    suspend fun voidInvoice(
+        invoiceId: Long,
+        createdBy: String,
+        fromSync: Boolean = false
+    ): Result<Unit> = runCatching {
         db.withTransaction {
             val invoice = invoiceDao.getById(invoiceId) ?: error("الفاتورة غير موجودة")
-            require(invoice.status != InvoiceStatus.VOID) { "الفاتورة ملغاة مسبقاً" }
+            if (invoice.status == InvoiceStatus.VOID) {
+                if (fromSync) return@withTransaction
+                error("الفاتورة ملغاة مسبقاً")
+            }
 
             // Reverse original journal entry
             val origEntryId = invoice.journalEntryId
@@ -540,6 +774,17 @@ class AccountingRepository(private val db: AppDatabase) {
 
             installmentDao.deleteByInvoiceId(invoiceId)
             invoiceDao.updateInvoice(invoice.copy(status = InvoiceStatus.VOID, remainingAmount = 0.0, remainingBaseAmount = 0.0))
+
+            if (!fromSync) {
+                enqueueSyncEvent(
+                    opType = SyncOpType.INVOICE_VOID,
+                    actorName = createdBy,
+                    payload = InvoiceVoidSyncPayload(
+                        invoiceNumber = invoice.invoiceNumber,
+                        createdBy = createdBy
+                    )
+                )
+            }
         }
     }
 
@@ -557,21 +802,21 @@ class AccountingRepository(private val db: AppDatabase) {
         currency: String,
         exchangeRate: Double,
         description: String,
-        createdBy: String = "المدير"
+        createdBy: String = "المدير",
+        forcedVoucherNumber: String? = null,
+        fromSync: Boolean = false
     ): Result<Long> = runCatching {
         require(amount > 0.0) { "المبلغ يجب أن يكون أكبر من صفر" }
         db.withTransaction {
             val settings = getSettings()
             val baseAmount = AccountingCalculator.toBaseCurrency(amount, currency, settings.baseCurrency, exchangeRate)
-            val seq = voucherDao.countByType(type) + 1
-            val prefix = when (type) {
-                VoucherType.RECEIPT -> "RCV"
-                VoucherType.PAYMENT -> "PAY"
-                VoucherType.EXPENSE -> "EXP"
-                VoucherType.TRANSFER -> "TRF"
-                else -> "VCH"
+            val voucherNumber = if (!forcedVoucherNumber.isNullOrBlank()) {
+                val existing = voucherDao.getByNumber(forcedVoucherNumber)
+                if (existing != null) return@withTransaction existing.id
+                forcedVoucherNumber
+            } else {
+                generateUniqueVoucherNumber(type, settings.syncEnabled)
             }
-            val voucherNumber = "$prefix-${seq.toString().padStart(4, '0')}"
             val desc = description.trim().ifBlank { "${VoucherType.labelAr(type)} $contactName".trim() }
 
             val lines = when (type) {
@@ -628,45 +873,68 @@ class AccountingRepository(private val db: AppDatabase) {
             }
 
             // Update linked invoice paid/remaining
-            if (invoiceId != null) {
-                val inv = invoiceDao.getById(invoiceId)
-                if (inv != null && inv.status != InvoiceStatus.VOID) {
-                    val paidInInvoiceCurrency = if (inv.currency.equals(currency, ignoreCase = true)) {
-                        amount
-                    } else {
-                        AccountingCalculator.fromBaseCurrency(baseAmount, inv.currency, settings.baseCurrency, inv.exchangeRate)
-                    }
-                    val newPaid = AccountingCalculator.round2(inv.paidAmount + paidInInvoiceCurrency)
-                    val newRem = AccountingCalculator.round2(max(0.0, inv.totalAmount - newPaid))
-                    val newPaidBase = AccountingCalculator.round2(inv.paidBaseAmount + baseAmount)
-                    val newRemBase = AccountingCalculator.round2(max(0.0, inv.totalBaseAmount - newPaidBase))
-                    val newStatus = if (newRemBase <= 0.01) InvoiceStatus.PAID else InvoiceStatus.PARTIAL
-                    invoiceDao.updateInvoice(
-                        inv.copy(
-                            paidAmount = newPaid,
-                            remainingAmount = newRem,
-                            paidBaseAmount = newPaidBase,
-                            remainingBaseAmount = newRemBase,
-                            status = newStatus
-                        )
-                    )
+            val linkedInvoice = invoiceId?.let { invoiceDao.getById(it) }
+            if (linkedInvoice != null && linkedInvoice.status != InvoiceStatus.VOID) {
+                val paidInInvoiceCurrency = if (linkedInvoice.currency.equals(currency, ignoreCase = true)) {
+                    amount
+                } else {
+                    AccountingCalculator.fromBaseCurrency(baseAmount, linkedInvoice.currency, settings.baseCurrency, linkedInvoice.exchangeRate)
                 }
+                val newPaid = AccountingCalculator.round2(linkedInvoice.paidAmount + paidInInvoiceCurrency)
+                val newRem = AccountingCalculator.round2(max(0.0, linkedInvoice.totalAmount - newPaid))
+                val newPaidBase = AccountingCalculator.round2(linkedInvoice.paidBaseAmount + baseAmount)
+                val newRemBase = AccountingCalculator.round2(max(0.0, linkedInvoice.totalBaseAmount - newPaidBase))
+                val newStatus = if (newRemBase <= 0.01) InvoiceStatus.PAID else InvoiceStatus.PARTIAL
+                invoiceDao.updateInvoice(
+                    linkedInvoice.copy(
+                        paidAmount = newPaid,
+                        remainingAmount = newRem,
+                        paidBaseAmount = newPaidBase,
+                        remainingBaseAmount = newRemBase,
+                        status = newStatus
+                    )
+                )
             }
 
             // Mark linked installment paid
-            if (installmentId != null) {
-                val inst = installmentDao.getById(installmentId)
-                if (inst != null) {
-                    val newPaid = AccountingCalculator.round2(inst.paidAmount + amount)
-                    val isDone = newPaid + 0.01 >= inst.amount
-                    installmentDao.update(
-                        inst.copy(
-                            paidAmount = newPaid.coerceAtMost(inst.amount),
-                            status = if (isDone) InstallmentStatus.PAID else InstallmentStatus.PENDING,
-                            paidDateMillis = if (isDone) dateMillis else null
-                        )
+            val linkedInst = installmentId?.let { installmentDao.getById(it) }
+            if (linkedInst != null) {
+                val newPaid = AccountingCalculator.round2(linkedInst.paidAmount + amount)
+                val isDone = newPaid + 0.01 >= linkedInst.amount
+                installmentDao.update(
+                    linkedInst.copy(
+                        paidAmount = newPaid.coerceAtMost(linkedInst.amount),
+                        status = if (isDone) InstallmentStatus.PAID else InstallmentStatus.PENDING,
+                        paidDateMillis = if (isDone) dateMillis else null
                     )
-                }
+                )
+            }
+
+            if (!fromSync) {
+                val contactEntity = contactId?.let { contactDao.getById(it) }
+                val cashAcc = accountDao.getById(cashAccountId)
+                val counterAcc = accountDao.getById(counterAccountId)
+                enqueueSyncEvent(
+                    opType = SyncOpType.VOUCHER_CREATE,
+                    actorName = createdBy,
+                    payload = VoucherCreateSyncPayload(
+                        voucherNumber = voucherNumber,
+                        type = type,
+                        dateMillis = dateMillis,
+                        hasContact = contactEntity != null,
+                        contactName = contactEntity?.name ?: contactName,
+                        contactType = contactEntity?.type ?: "",
+                        invoiceNumber = linkedInvoice?.invoiceNumber,
+                        installmentNumber = linkedInst?.installmentNumber,
+                        cashAccountCode = cashAcc?.code ?: SystemAccountCode.CASH_IQD,
+                        counterAccountCode = counterAcc?.code ?: SystemAccountCode.ACCOUNTS_RECEIVABLE,
+                        amount = amount,
+                        currency = currency,
+                        exchangeRate = exchangeRate,
+                        description = desc,
+                        createdBy = createdBy
+                    )
+                )
             }
 
             voucherId
@@ -709,44 +977,596 @@ class AccountingRepository(private val db: AppDatabase) {
         username: String,
         rawPin: String?,
         role: String,
-        isActive: Boolean
+        isActive: Boolean,
+        actorName: String = "المدير",
+        fromSync: Boolean = false,
+        preHashedPin: String? = null
     ): Result<Long> = runCatching {
         require(fullName.isNotBlank()) { "الاسم الكامل مطلوب" }
         require(username.isNotBlank()) { "اسم المستخدم مطلوب" }
-        if (id == 0L) {
-            require(!rawPin.isNullOrBlank() && rawPin.length >= 4) { "رمز PIN يجب أن يكون 4 أرقام على الأقل" }
+        val cleanUsername = username.trim().lowercase()
+        val previous = if (id != 0L) settingsDao.getAllUsers().find { it.id == id } else null
+        val savedHash: String
+        val savedId = if (id == 0L) {
+            savedHash = when {
+                !preHashedPin.isNullOrBlank() -> preHashedPin
+                !rawPin.isNullOrBlank() && rawPin.length >= 4 -> AccountingCalculator.hashPin(rawPin)
+                else -> error("رمز PIN يجب أن يكون 4 أرقام على الأقل")
+            }
             settingsDao.insertUser(
                 UserEntity(
                     fullName = fullName.trim(),
-                    username = username.trim().lowercase(),
-                    pinHash = AccountingCalculator.hashPin(rawPin),
+                    username = cleanUsername,
+                    pinHash = savedHash,
                     role = role,
                     isActive = isActive
                 )
             )
         } else {
-            val existing = settingsDao.getAllUsers().find { it.id == id } ?: error("المستخدم غير موجود")
-            val newHash = if (!rawPin.isNullOrBlank()) AccountingCalculator.hashPin(rawPin) else existing.pinHash
+            val existing = previous ?: error("المستخدم غير موجود")
+            savedHash = when {
+                !preHashedPin.isNullOrBlank() -> preHashedPin
+                !rawPin.isNullOrBlank() -> AccountingCalculator.hashPin(rawPin)
+                else -> existing.pinHash
+            }
             settingsDao.updateUser(
                 existing.copy(
                     fullName = fullName.trim(),
-                    username = username.trim().lowercase(),
-                    pinHash = newHash,
+                    username = cleanUsername,
+                    pinHash = savedHash,
                     role = role,
                     isActive = isActive
                 )
             )
             id
         }
+        if (!fromSync) {
+            enqueueSyncEvent(
+                opType = SyncOpType.USER_UPSERT,
+                actorName = actorName,
+                payload = UserUpsertSyncPayload(
+                    previousUsername = previous?.username ?: "",
+                    fullName = fullName.trim(),
+                    username = cleanUsername,
+                    pinHash = savedHash,
+                    role = role,
+                    isActive = isActive
+                )
+            )
+        }
+        savedId
     }
 
-    suspend fun deleteUser(userId: Long): Result<Unit> = runCatching {
+    suspend fun deleteUser(
+        userId: Long,
+        actorName: String = "المدير",
+        fromSync: Boolean = false
+    ): Result<Unit> = runCatching {
         val all = settingsDao.getAllUsers()
         val target = all.find { it.id == userId } ?: return@runCatching
         if (target.role == UserRole.ADMIN && all.count { it.role == UserRole.ADMIN && it.isActive } <= 1) {
             error("لا يمكن حذف آخر مدير نظام نشط")
         }
         settingsDao.deleteUserById(userId)
+        if (!fromSync) {
+            enqueueSyncEvent(
+                opType = SyncOpType.USER_DELETE,
+                actorName = actorName,
+                payload = UserDeleteSyncPayload(username = target.username)
+            )
+        }
+    }
+
+    // --- Multi-Admin Real-Time Sync (Windows 7 Bridge / Supabase / Firebase RTDB) ---
+
+    suspend fun syncNow(): Result<SyncRunResult> {
+        val store = deviceStore ?: return Result.failure(IllegalStateException("مخزن هوية الجهاز غير مهيأ"))
+        val settings = getSettings()
+        if (!settings.syncEnabled) {
+            return Result.failure(IllegalStateException("المزامنة غير مفعّلة في الإعدادات"))
+        }
+        return SyncEngine.syncOnce(
+            settings = settings,
+            syncDao = syncDao,
+            deviceStore = store,
+            applyRemoteEvent = { ev -> applyRemoteSyncEvent(ev) }
+        )
+    }
+
+    suspend fun publishBaseSnapshot(actorName: String): Result<String> {
+        val store = deviceStore ?: return Result.failure(IllegalStateException("مخزن هوية الجهاز غير مهيأ"))
+        val settings = getSettings()
+        // Flush any pending local events first so snapshot & event log stay aligned
+        if (settings.syncEnabled) {
+            runCatching {
+                SyncEngine.syncOnce(settings, syncDao, store) { ev -> applyRemoteSyncEvent(ev) }
+            }
+        }
+        val backupJson = exportBackupJson()
+        val result = SyncEngine.publishSnapshot(settings, actorName, backupJson, store)
+        if (result.isSuccess) {
+            syncDao.clearOutbox()
+        }
+        return result
+    }
+
+    suspend fun pullAndApplyBaseSnapshot(): Result<String> {
+        val store = deviceStore ?: return Result.failure(IllegalStateException("مخزن هوية الجهاز غير مهيأ"))
+        val settings = getSettings()
+        val fetched = SyncEngine.fetchSnapshot(settings).getOrElse { return Result.failure(it) }
+        if (!fetched.exists || fetched.backupJson.isBlank()) {
+            return Result.failure(IllegalStateException("لا توجد نسخة أساسية مرفوعة لهذا المحل بعد — ارفعها أولاً من الجهاز الرئيسي"))
+        }
+        restoreSyncSnapshotJson(
+            json = fetched.backupJson,
+            snapshotId = fetched.snapshotId,
+            snapshotSeq = fetched.snapshotSeq,
+            snapshotTs = fetched.timestampMillis
+        ).getOrElse { return Result.failure(it) }
+
+        // Immediately catch up any incremental events recorded after the snapshot
+        val catchup = SyncEngine.syncOnce(getSettings(), syncDao, store) { ev -> applyRemoteSyncEvent(ev) }.getOrNull()
+        val extraText = if (catchup != null && catchup.appliedCount > 0) {
+            " + تم تطبيق ${catchup.appliedCount} حركة لاحقة"
+        } else ""
+        return Result.success("تم سحب النسخة الأساسية وتوحيد البيانات والمستخدمين والمخزون بنجاح ✓$extraText")
+    }
+
+    suspend fun restoreSyncSnapshotJson(
+        json: String,
+        snapshotId: String,
+        snapshotSeq: Long,
+        snapshotTs: Long
+    ): Result<Unit> = runCatching {
+        val payload = gson.fromJson(json, BackupPayload::class.java)
+            ?: error("ملف النسخة الأساسية غير صالح")
+        require(payload.accounts.isNotEmpty()) { "النسخة الأساسية لا تحتوي على شجرة الحسابات" }
+
+        val localSettings = getSettings()
+        val mergedSettings = payload.settings.copy(
+            id = 1,
+            // Preserve THIS device's own connection & UI settings!
+            darkMode = localSettings.darkMode,
+            bridgeHost = localSettings.bridgeHost.ifBlank { payload.settings.bridgeHost },
+            bridgePort = if (localSettings.bridgePort > 0) localSettings.bridgePort else payload.settings.bridgePort,
+            bridgeToken = localSettings.bridgeToken.ifBlank { payload.settings.bridgeToken },
+            defaultA4Printer = localSettings.defaultA4Printer.ifBlank { payload.settings.defaultA4Printer },
+            defaultTsplPrinter = localSettings.defaultTsplPrinter.ifBlank { payload.settings.defaultTsplPrinter },
+            syncEnabled = localSettings.syncEnabled,
+            syncMode = localSettings.syncMode,
+            syncShopCode = localSettings.syncShopCode,
+            syncCloudUrl = localSettings.syncCloudUrl,
+            syncApiKey = localSettings.syncApiKey
+        )
+
+        db.withTransaction {
+            journalDao.deleteAllLines()
+            journalDao.deleteAllEntries()
+            invoiceDao.deleteAllItems()
+            invoiceDao.deleteAllInvoices()
+            installmentDao.deleteAll()
+            voucherDao.deleteAll()
+            stockMovementDao.deleteAll()
+            productDao.deleteAll()
+            contactDao.deleteAll()
+            accountDao.deleteAll()
+            settingsDao.deleteAllUsers()
+            syncDao.clearOutbox()
+            syncDao.clearApplied()
+
+            settingsDao.upsert(mergedSettings)
+            accountDao.insertAll(payload.accounts)
+            settingsDao.insertAllUsers(payload.users.ifEmpty { DatabaseSeeder.defaultUsers() })
+            contactDao.insertAll(payload.contacts)
+            // Clear remote-only local file paths on newly synced products
+            productDao.insertAll(payload.products.map { it.copy(imagePath1 = "", imagePath2 = "") })
+            journalDao.insertAllEntries(payload.journalEntries)
+            journalDao.insertLines(payload.journalLines)
+            invoiceDao.insertAllInvoices(payload.invoices)
+            invoiceDao.insertItems(payload.invoiceItems)
+            voucherDao.insertAll(payload.vouchers)
+            installmentDao.insertAll(payload.installments)
+            stockMovementDao.insertAll(payload.stockMovements)
+        }
+
+        deviceStore?.apply {
+            lastPulledSeq = snapshotSeq
+            lastPulledTimestamp = snapshotTs
+            appliedSnapshotId = snapshotId
+            lastSyncAtMillis = System.currentTimeMillis()
+        }
+    }
+
+    suspend fun applyRemoteSyncEvent(ev: RemoteSyncEvent): Boolean {
+        if (ev.eventId.isBlank() || ev.opType.isBlank()) return false
+        if (syncDao.isApplied(ev.eventId)) return false
+
+        return db.withTransaction {
+            if (syncDao.isApplied(ev.eventId)) return@withTransaction false
+
+            runCatching {
+                when (ev.opType) {
+                    SyncOpType.PRODUCT_UPSERT -> {
+                        val p = compactGson.fromJson(ev.payloadJson, ProductSyncPayload::class.java)
+                        val existing = findProductByNaturalKey(p.previousSku, p.previousName)
+                            ?: findProductByNaturalKey(p.sku, p.name)
+                        val importer = if (p.importerName.isNotBlank()) {
+                            contactDao.getByName(p.importerName)
+                        } else null
+                        if (existing == null) {
+                            saveProduct(
+                                product = ProductEntity(
+                                    sku = p.sku,
+                                    name = p.name,
+                                    category = p.category,
+                                    unit = p.unit,
+                                    purchasePrice = p.purchasePrice,
+                                    wholesalePrice = p.wholesalePrice,
+                                    salePrice = p.salePrice,
+                                    importerId = importer?.id,
+                                    importerName = p.importerName,
+                                    importCostUsd = p.importCostUsd,
+                                    stockQuantity = if (p.isNew) p.openingStock else p.stockDelta.coerceAtLeast(0.0),
+                                    minStockLevel = p.minStockLevel,
+                                    midUnitName = p.midUnitName,
+                                    midUnitFactor = p.midUnitFactor,
+                                    largeUnitName = p.largeUnitName,
+                                    largeUnitFactor = p.largeUnitFactor,
+                                    largeUnitContainsMid = p.largeUnitContainsMid,
+                                    isActive = p.isActive
+                                ),
+                                actorName = ev.actor.ifBlank { "المزامنة" },
+                                fromSync = true
+                            ).getOrThrow()
+                        } else {
+                            // Commutative CRDT stock update: keep local concurrent stock + apply remote delta
+                            val updatedStock = AccountingCalculator.round2(
+                                (existing.stockQuantity + p.stockDelta).coerceAtLeast(0.0)
+                            )
+                            productDao.update(
+                                existing.copy(
+                                    sku = p.sku,
+                                    name = p.name,
+                                    category = p.category,
+                                    unit = p.unit,
+                                    purchasePrice = p.purchasePrice,
+                                    wholesalePrice = p.wholesalePrice,
+                                    salePrice = p.salePrice,
+                                    importerId = importer?.id ?: existing.importerId,
+                                    importerName = p.importerName,
+                                    importCostUsd = p.importCostUsd,
+                                    stockQuantity = updatedStock,
+                                    minStockLevel = p.minStockLevel,
+                                    midUnitName = p.midUnitName,
+                                    midUnitFactor = p.midUnitFactor,
+                                    largeUnitName = p.largeUnitName,
+                                    largeUnitFactor = p.largeUnitFactor,
+                                    largeUnitContainsMid = p.largeUnitContainsMid,
+                                    isActive = p.isActive
+                                )
+                            )
+                        }
+                    }
+
+                    SyncOpType.STOCK_ADJUST -> {
+                        val p = compactGson.fromJson(ev.payloadJson, StockAdjustSyncPayload::class.java)
+                        val prod = findProductByNaturalKey(p.productSku, p.productName)
+                        if (prod != null) {
+                            adjustStock(
+                                productId = prod.id,
+                                quantityDelta = p.quantityDelta,
+                                notes = p.notes,
+                                createdBy = p.createdBy.ifBlank { ev.actor },
+                                fromSync = true
+                            )
+                        }
+                    }
+
+                    SyncOpType.CONTACT_UPSERT -> {
+                        val p = compactGson.fromJson(ev.payloadJson, ContactSyncPayload::class.java)
+                        val existing = findContactByNaturalKey(p.previousName, p.previousType)
+                            ?: findContactByNaturalKey(p.name, p.type)
+                        if (existing == null) {
+                            contactDao.insert(
+                                ContactEntity(
+                                    name = p.name,
+                                    type = p.type.ifBlank { ContactType.CUSTOMER },
+                                    phone = p.phone,
+                                    address = p.address,
+                                    email = p.email,
+                                    notes = p.notes,
+                                    creditLimit = p.creditLimit,
+                                    balanceBase = if (p.isNew) p.openingBalanceBase else 0.0
+                                )
+                            )
+                        } else {
+                            // Preserve local computed balanceBase; update metadata
+                            contactDao.update(
+                                existing.copy(
+                                    name = p.name,
+                                    type = p.type.ifBlank { existing.type },
+                                    phone = p.phone,
+                                    address = p.address,
+                                    email = p.email,
+                                    notes = p.notes,
+                                    creditLimit = p.creditLimit
+                                )
+                            )
+                        }
+                    }
+
+                    SyncOpType.CONTACT_DELETE -> {
+                        val p = compactGson.fromJson(ev.payloadJson, ContactDeleteSyncPayload::class.java)
+                        val existing = findContactByNaturalKey(p.name, p.type)
+                        if (existing != null && abs(existing.balanceBase) < 0.01) {
+                            contactDao.deleteById(existing.id)
+                        }
+                    }
+
+                    SyncOpType.INVOICE_CREATE -> {
+                        val p = compactGson.fromJson(ev.payloadJson, InvoiceCreateSyncPayload::class.java)
+                        if (invoiceDao.getByNumber(p.invoiceNumber) == null) {
+                            val contactId = if (p.hasContact && p.contactName.isNotBlank()) {
+                                val found = findContactByNaturalKey(p.contactName, p.contactType)
+                                found?.id ?: contactDao.insert(
+                                    ContactEntity(
+                                        name = p.contactName,
+                                        type = p.contactType.ifBlank {
+                                            if (p.type == InvoiceType.SALE) ContactType.CUSTOMER else ContactType.SUPPLIER
+                                        }
+                                    )
+                                )
+                            } else null
+
+                            val payAcc = accountDao.getByCode(p.paymentAccountCode)
+                                ?: requireAccount(SystemAccountCode.CASH_IQD)
+
+                            val draftItems = p.items.map { item ->
+                                val prod = findProductByNaturalKey(item.productSku, item.productName)
+                                InvoiceDraftItem(
+                                    productId = prod?.id,
+                                    productName = item.productName,
+                                    unit = item.unit,
+                                    quantity = item.quantity,
+                                    unitPrice = item.unitPrice,
+                                    costPriceBase = item.costPriceBase,
+                                    quantityDisplay = item.quantityDisplay
+                                )
+                            }
+
+                            createInvoice(
+                                type = p.type,
+                                contactId = contactId,
+                                contactName = p.contactName,
+                                dateMillis = p.dateMillis,
+                                dueDateMillis = p.dueDateMillis,
+                                currency = p.currency,
+                                exchangeRate = p.exchangeRate,
+                                items = draftItems,
+                                discountAmount = p.discountAmount,
+                                taxRatePercent = p.taxRatePercent,
+                                paidAmount = p.paidAmount,
+                                paymentAccountId = payAcc.id,
+                                notes = p.notes,
+                                installmentCount = p.installmentCount,
+                                installmentIntervalDays = p.installmentIntervalDays,
+                                createdBy = p.createdBy.ifBlank { ev.actor },
+                                priceTier = p.priceTier,
+                                forcedInvoiceNumber = p.invoiceNumber,
+                                fromSync = true
+                            ).getOrThrow()
+                        }
+                    }
+
+                    SyncOpType.INVOICE_VOID -> {
+                        val p = compactGson.fromJson(ev.payloadJson, InvoiceVoidSyncPayload::class.java)
+                        val inv = invoiceDao.getByNumber(p.invoiceNumber)
+                        if (inv != null && inv.status != InvoiceStatus.VOID) {
+                            voidInvoice(inv.id, p.createdBy.ifBlank { ev.actor }, fromSync = true)
+                        }
+                    }
+
+                    SyncOpType.VOUCHER_CREATE -> {
+                        val p = compactGson.fromJson(ev.payloadJson, VoucherCreateSyncPayload::class.java)
+                        if (voucherDao.getByNumber(p.voucherNumber) == null) {
+                            val contactId = if (p.hasContact && p.contactName.isNotBlank()) {
+                                findContactByNaturalKey(p.contactName, p.contactType)?.id
+                            } else null
+                            val linkedInv = p.invoiceNumber?.let { invoiceDao.getByNumber(it) }
+                            val linkedInst = if (linkedInv != null && p.installmentNumber != null) {
+                                installmentDao.getByInvoiceId(linkedInv.id)
+                                    .find { it.installmentNumber == p.installmentNumber }
+                            } else null
+                            val cashAcc = accountDao.getByCode(p.cashAccountCode)
+                                ?: requireAccount(SystemAccountCode.CASH_IQD)
+                            val counterAcc = accountDao.getByCode(p.counterAccountCode)
+                                ?: requireAccount(SystemAccountCode.ACCOUNTS_RECEIVABLE)
+
+                            createVoucher(
+                                type = p.type,
+                                dateMillis = p.dateMillis,
+                                contactId = contactId,
+                                contactName = p.contactName,
+                                invoiceId = linkedInv?.id,
+                                installmentId = linkedInst?.id,
+                                cashAccountId = cashAcc.id,
+                                counterAccountId = counterAcc.id,
+                                amount = p.amount,
+                                currency = p.currency,
+                                exchangeRate = p.exchangeRate,
+                                description = p.description,
+                                createdBy = p.createdBy.ifBlank { ev.actor },
+                                forcedVoucherNumber = p.voucherNumber,
+                                fromSync = true
+                            ).getOrThrow()
+                        }
+                    }
+
+                    SyncOpType.JOURNAL_MANUAL -> {
+                        val p = compactGson.fromJson(ev.payloadJson, JournalManualSyncPayload::class.java)
+                        if (journalDao.getByNumber(p.entryNumber) == null) {
+                            val resolvedLines = p.lines.mapNotNull { l ->
+                                val acc = accountDao.getByCode(l.accountCode) ?: return@mapNotNull null
+                                val cId = if (l.contactName.isNotBlank()) {
+                                    findContactByNaturalKey(l.contactName, l.contactType)?.id
+                                } else null
+                                JournalLineDraft(
+                                    accountId = acc.id,
+                                    debit = l.debit,
+                                    credit = l.credit,
+                                    foreignAmount = l.foreignAmount,
+                                    currency = l.currency,
+                                    memo = l.memo,
+                                    contactId = cId
+                                )
+                            }
+                            if (resolvedLines.isNotEmpty() && AccountingCalculator.isBalanced(resolvedLines)) {
+                                postManualJournalEntry(
+                                    dateMillis = p.dateMillis,
+                                    description = p.description,
+                                    currency = p.currency,
+                                    exchangeRate = p.exchangeRate,
+                                    lines = resolvedLines,
+                                    createdBy = p.createdBy.ifBlank { ev.actor },
+                                    forcedEntryNumber = p.entryNumber,
+                                    fromSync = true
+                                )
+                            }
+                        }
+                    }
+
+                    SyncOpType.ACCOUNT_CREATE -> {
+                        val p = compactGson.fromJson(ev.payloadJson, AccountCreateSyncPayload::class.java)
+                        addAccount(
+                            code = p.code,
+                            nameAr = p.nameAr,
+                            nameEn = p.nameEn,
+                            type = p.type,
+                            currency = p.currency,
+                            actorName = ev.actor,
+                            fromSync = true
+                        )
+                    }
+
+                    SyncOpType.ACCOUNT_DELETE -> {
+                        val p = compactGson.fromJson(ev.payloadJson, AccountDeleteSyncPayload::class.java)
+                        val acc = accountDao.getByCode(p.code)
+                        if (acc != null && !acc.isSystem) {
+                            deleteCustomAccount(acc.id, actorName = ev.actor, fromSync = true)
+                        }
+                    }
+
+                    SyncOpType.USER_UPSERT -> {
+                        val p = compactGson.fromJson(ev.payloadJson, UserUpsertSyncPayload::class.java)
+                        val existing = (if (p.previousUsername.isNotBlank()) settingsDao.getUserByUsername(p.previousUsername) else null)
+                            ?: settingsDao.getUserByUsername(p.username)
+                        saveUser(
+                            id = existing?.id ?: 0L,
+                            fullName = p.fullName,
+                            username = p.username,
+                            rawPin = null,
+                            role = p.role,
+                            isActive = p.isActive,
+                            actorName = ev.actor,
+                            fromSync = true,
+                            preHashedPin = p.pinHash
+                        )
+                    }
+
+                    SyncOpType.USER_DELETE -> {
+                        val p = compactGson.fromJson(ev.payloadJson, UserDeleteSyncPayload::class.java)
+                        val target = settingsDao.getUserByUsername(p.username)
+                        if (target != null) {
+                            deleteUser(target.id, actorName = ev.actor, fromSync = true)
+                        }
+                    }
+
+                    SyncOpType.SETTINGS_UPDATE -> {
+                        val p = compactGson.fromJson(ev.payloadJson, SharedSettingsSyncPayload::class.java)
+                        val local = getSettings()
+                        settingsDao.upsert(SyncCodec.mergeSharedSettings(local, p).copy(id = 1))
+                    }
+                }
+            }
+
+            syncDao.markApplied(AppliedSyncEventEntity(ev.eventId))
+            true
+        }
+    }
+
+    private suspend fun enqueueSyncEvent(opType: String, actorName: String, payload: Any) {
+        val settings = getSettings()
+        if (!settings.syncEnabled) return
+        val dev = deviceStore?.deviceId ?: "DEV"
+        val now = System.currentTimeMillis()
+        val eventId = "$dev-$now-${UUID.randomUUID().toString().take(8)}"
+        syncDao.insertOutbox(
+            SyncOutboxEntity(
+                eventId = eventId,
+                opType = opType,
+                actorName = actorName,
+                timestampMillis = now,
+                payloadJson = compactGson.toJson(payload),
+                pushed = false
+            )
+        )
+        syncDao.markApplied(AppliedSyncEventEntity(eventId, now))
+    }
+
+    private suspend fun findProductByNaturalKey(sku: String, name: String): ProductEntity? {
+        if (sku.isNotBlank()) {
+            productDao.getBySku(sku.trim())?.let { return it }
+        }
+        if (name.isNotBlank()) {
+            productDao.getByName(name.trim())?.let { return it }
+        }
+        return null
+    }
+
+    private suspend fun findContactByNaturalKey(name: String, type: String): ContactEntity? {
+        if (name.isBlank()) return null
+        if (type.isNotBlank()) {
+            contactDao.getByNameAndType(name.trim(), type)?.let { return it }
+        }
+        return contactDao.getByName(name.trim())
+    }
+
+    private suspend fun generateUniqueInvoiceNumber(type: String, syncEnabled: Boolean): String {
+        val prefix = if (type == InvoiceType.SALE) "INV" else "PUR"
+        val devTag = if (syncEnabled && !deviceStore?.deviceId.isNullOrBlank()) "${deviceStore!!.deviceId}-" else ""
+        var seq = invoiceDao.countByType(type) + 1
+        while (true) {
+            val candidate = "$prefix-$devTag${seq.toString().padStart(4, '0')}"
+            if (invoiceDao.getByNumber(candidate) == null) return candidate
+            seq++
+        }
+    }
+
+    private suspend fun generateUniqueVoucherNumber(type: String, syncEnabled: Boolean): String {
+        val prefix = when (type) {
+            VoucherType.RECEIPT -> "RCV"
+            VoucherType.PAYMENT -> "PAY"
+            VoucherType.EXPENSE -> "EXP"
+            VoucherType.TRANSFER -> "TRF"
+            else -> "VCH"
+        }
+        val devTag = if (syncEnabled && !deviceStore?.deviceId.isNullOrBlank()) "${deviceStore!!.deviceId}-" else ""
+        var seq = voucherDao.countByType(type) + 1
+        while (true) {
+            val candidate = "$prefix-$devTag${seq.toString().padStart(4, '0')}"
+            if (voucherDao.getByNumber(candidate) == null) return candidate
+            seq++
+        }
+    }
+
+    private suspend fun generateUniqueJournalNumber(syncEnabled: Boolean): String {
+        val devTag = if (syncEnabled && !deviceStore?.deviceId.isNullOrBlank()) "${deviceStore!!.deviceId}-" else ""
+        var seq = journalDao.countEntries() + 1
+        while (true) {
+            val candidate = "JE-$devTag${seq.toString().padStart(4, '0')}"
+            if (journalDao.getByNumber(candidate) == null) return candidate
+            seq++
+        }
     }
 
     // --- Backup & Restore (JSON) ---
@@ -817,6 +1637,8 @@ class AccountingRepository(private val db: AppDatabase) {
             productDao.deleteAll()
             contactDao.deleteAll()
             accountDao.deleteAll()
+            syncDao.clearOutbox()
+            syncDao.clearApplied()
             accountDao.insertAll(DatabaseSeeder.defaultChartOfAccounts())
         }
     }
@@ -849,16 +1671,17 @@ class AccountingRepository(private val db: AppDatabase) {
                 JournalLineDraft(accountId = bankAcc.id, debit = 15_000_000.0, foreignAmount = 15_000_000.0, currency = "IQD", memo = "إيداع مصرفي"),
                 JournalLineDraft(accountId = cashUsd.id, debit = 7_500_000.0, foreignAmount = 5000.0, currency = "USD", memo = "رأس مال 5,000 دولار"),
                 JournalLineDraft(accountId = capitalAcc.id, credit = 57_500_000.0, foreignAmount = 57_500_000.0, currency = "IQD", memo = "رأس المال المدفوع")
-            )
+            ),
+            fromSync = true
         ).getOrThrow()
 
         // 2. Contacts (Customers, Suppliers & Importers)
-        val cust1 = saveContact(ContactEntity(name = "شركة النور التجارية", type = ContactType.CUSTOMER, phone = "07701234567", address = "بغداد - الكرادة", creditLimit = 10_000_000.0)).getOrThrow()
-        val cust2 = saveContact(ContactEntity(name = "مكتب الرشيد للإلكترونيات", type = ContactType.CUSTOMER, phone = "07809876543", address = "بغداد - شارع الصناعة", creditLimit = 8_000_000.0)).getOrThrow()
-        val cust3 = saveContact(ContactEntity(name = "مجمع البصرة الحديث", type = ContactType.CUSTOMER, phone = "07714455667", address = "البصرة - العشار", creditLimit = 15_000_000.0)).getOrThrow()
-        val sup1 = saveContact(ContactEntity(name = "شركة الرافدين للاستيراد", type = ContactType.IMPORTER, phone = "07705551122", address = "بغداد - جميلة / دبي")).getOrThrow()
-        val imp2 = saveContact(ContactEntity(name = "مؤسسة الخليج للاستيراد المباشر", type = ContactType.IMPORTER, phone = "07719998877", address = "الصين - غوانزو / البصرة")).getOrThrow()
-        val sup2 = saveContact(ContactEntity(name = "مجموعة دجلة للتجهيزات", type = ContactType.SUPPLIER, phone = "07902223344", address = "أربيل - شارع 100")).getOrThrow()
+        val cust1 = saveContact(ContactEntity(name = "شركة النور التجارية", type = ContactType.CUSTOMER, phone = "07701234567", address = "بغداد - الكرادة", creditLimit = 10_000_000.0), fromSync = true).getOrThrow()
+        val cust2 = saveContact(ContactEntity(name = "مكتب الرشيد للإلكترونيات", type = ContactType.CUSTOMER, phone = "07809876543", address = "بغداد - شارع الصناعة", creditLimit = 8_000_000.0), fromSync = true).getOrThrow()
+        val cust3 = saveContact(ContactEntity(name = "مجمع البصرة الحديث", type = ContactType.CUSTOMER, phone = "07714455667", address = "البصرة - العشار", creditLimit = 15_000_000.0), fromSync = true).getOrThrow()
+        val sup1 = saveContact(ContactEntity(name = "شركة الرافدين للاستيراد", type = ContactType.IMPORTER, phone = "07705551122", address = "بغداد - جميلة / دبي"), fromSync = true).getOrThrow()
+        val imp2 = saveContact(ContactEntity(name = "مؤسسة الخليج للاستيراد المباشر", type = ContactType.IMPORTER, phone = "07719998877", address = "الصين - غوانزو / البصرة"), fromSync = true).getOrThrow()
+        val sup2 = saveContact(ContactEntity(name = "مجموعة دجلة للتجهيزات", type = ContactType.SUPPLIER, phone = "07902223344", address = "أربيل - شارع 100"), fromSync = true).getOrThrow()
 
         // Ensure demo Telegram QR is visible if blank
         val currentSettings = getSettings()
@@ -892,7 +1715,8 @@ class AccountingRepository(private val db: AppDatabase) {
             paidAmount = 14_000_000.0,
             paymentAccountId = bankAcc.id,
             notes = "توريد دفعة الأجهزة الأساسية",
-            createdBy = "المدير العام"
+            createdBy = "المدير العام",
+            fromSync = true
         ).getOrThrow()
 
         createInvoice(
@@ -912,7 +1736,8 @@ class AccountingRepository(private val db: AppDatabase) {
             paidAmount = 1500.0,
             paymentAccountId = cashUsd.id,
             notes = "شراء بالدولار الأمريكي",
-            createdBy = "المدير العام"
+            createdBy = "المدير العام",
+            fromSync = true
         ).getOrThrow()
 
         // 5. Sales Invoices (Cash, Partial with Installments, USD Sale)
@@ -935,7 +1760,8 @@ class AccountingRepository(private val db: AppDatabase) {
             notes = "تجهيز مكاتب الفرع الجديد - تقسيط المتبقي",
             installmentCount = 3,
             installmentIntervalDays = 15,
-            createdBy = "المدير العام"
+            createdBy = "المدير العام",
+            fromSync = true
         ).getOrThrow()
 
         createInvoice(
@@ -955,7 +1781,8 @@ class AccountingRepository(private val db: AppDatabase) {
             paidAmount = 5_600_000.0,
             paymentAccountId = cashIqd.id,
             notes = "بيع نقدي كامل",
-            createdBy = "المدير العام"
+            createdBy = "المدير العام",
+            fromSync = true
         ).getOrThrow()
 
         createInvoice(
@@ -977,7 +1804,8 @@ class AccountingRepository(private val db: AppDatabase) {
             notes = "فاتورة بيع بالدولار - الباقي على دفعتين",
             installmentCount = 2,
             installmentIntervalDays = 20,
-            createdBy = "المدير العام"
+            createdBy = "المدير العام",
+            fromSync = true
         ).getOrThrow()
 
         // 6. Operating Expenses & Supplier/Customer Vouchers
@@ -994,7 +1822,8 @@ class AccountingRepository(private val db: AppDatabase) {
             currency = "IQD",
             exchangeRate = 1500.0,
             description = "إيجار المعرض والمخزن الشهري",
-            createdBy = "المحاسب الرئيسي"
+            createdBy = "المحاسب الرئيسي",
+            fromSync = true
         ).getOrThrow()
 
         createVoucher(
@@ -1010,7 +1839,8 @@ class AccountingRepository(private val db: AppDatabase) {
             currency = "IQD",
             exchangeRate = 1500.0,
             description = "رواتب كادر المبيعات والمحاسبة",
-            createdBy = "المحاسب الرئيسي"
+            createdBy = "المحاسب الرئيسي",
+            fromSync = true
         ).getOrThrow()
 
         createVoucher(
@@ -1026,7 +1856,8 @@ class AccountingRepository(private val db: AppDatabase) {
             currency = "IQD",
             exchangeRate = 1500.0,
             description = "أجور المولدة والإنترنت الشهري",
-            createdBy = "المحاسب الرئيسي"
+            createdBy = "المحاسب الرئيسي",
+            fromSync = true
         ).getOrThrow()
 
         createVoucher(
@@ -1042,7 +1873,8 @@ class AccountingRepository(private val db: AppDatabase) {
             currency = "IQD",
             exchangeRate = 1500.0,
             description = "دفعة على الحساب للمورد",
-            createdBy = "المدير العام"
+            createdBy = "المدير العام",
+            fromSync = true
         ).getOrThrow()
 
         createVoucher(
@@ -1058,7 +1890,8 @@ class AccountingRepository(private val db: AppDatabase) {
             currency = "IQD",
             exchangeRate = 1500.0,
             description = "دفعة تحصيل من العميل",
-            createdBy = "موظف المبيعات"
+            createdBy = "موظف المبيعات",
+            fromSync = true
         ).getOrThrow()
     }
 
@@ -1075,11 +1908,18 @@ class AccountingRepository(private val db: AppDatabase) {
         currency: String,
         exchangeRate: Double,
         createdBy: String,
-        lines: List<JournalLineDraft>
+        lines: List<JournalLineDraft>,
+        forcedEntryNumber: String? = null
     ): Long {
         require(AccountingCalculator.isBalanced(lines)) { "لا يمكن ترحيل قيد غير متوازن" }
-        val seq = journalDao.countEntries() + 1
-        val entryNumber = "JE-${seq.toString().padStart(4, '0')}"
+        val entryNumber = if (!forcedEntryNumber.isNullOrBlank()) {
+            val existing = journalDao.getByNumber(forcedEntryNumber)
+            if (existing != null) return existing.id
+            forcedEntryNumber
+        } else {
+            val settings = getSettings()
+            generateUniqueJournalNumber(settings.syncEnabled)
+        }
         val entryId = journalDao.insertEntry(
             JournalEntryEntity(
                 entryNumber = entryNumber,

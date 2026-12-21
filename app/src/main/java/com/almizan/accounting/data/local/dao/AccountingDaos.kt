@@ -58,6 +58,9 @@ interface JournalDao {
     @Query("SELECT * FROM journal_entries WHERE id = :entryId LIMIT 1")
     suspend fun getEntryById(entryId: Long): JournalEntryEntity?
 
+    @Query("SELECT * FROM journal_entries WHERE entryNumber = :entryNumber LIMIT 1")
+    suspend fun getByNumber(entryNumber: String): JournalEntryEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertEntry(entry: JournalEntryEntity): Long
 
@@ -91,6 +94,12 @@ interface ContactDao {
     @Query("SELECT * FROM contacts WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): ContactEntity?
 
+    @Query("SELECT * FROM contacts WHERE name = :name AND type = :type LIMIT 1")
+    suspend fun getByNameAndType(name: String, type: String): ContactEntity?
+
+    @Query("SELECT * FROM contacts WHERE name = :name LIMIT 1")
+    suspend fun getByName(name: String): ContactEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(contact: ContactEntity): Long
 
@@ -120,6 +129,12 @@ interface ProductDao {
 
     @Query("SELECT * FROM products WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): ProductEntity?
+
+    @Query("SELECT * FROM products WHERE sku = :sku AND sku != '' LIMIT 1")
+    suspend fun getBySku(sku: String): ProductEntity?
+
+    @Query("SELECT * FROM products WHERE name = :name LIMIT 1")
+    suspend fun getByName(name: String): ProductEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(product: ProductEntity): Long
@@ -153,6 +168,9 @@ interface InvoiceDao {
 
     @Query("SELECT * FROM invoices WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): InvoiceEntity?
+
+    @Query("SELECT * FROM invoices WHERE invoiceNumber = :invoiceNumber LIMIT 1")
+    suspend fun getByNumber(invoiceNumber: String): InvoiceEntity?
 
     @Query("SELECT * FROM invoice_items WHERE invoiceId = :invoiceId ORDER BY id ASC")
     suspend fun getItemsByInvoiceId(invoiceId: Long): List<InvoiceItemEntity>
@@ -189,6 +207,9 @@ interface VoucherDao {
 
     @Query("SELECT * FROM vouchers WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): VoucherEntity?
+
+    @Query("SELECT * FROM vouchers WHERE voucherNumber = :voucherNumber LIMIT 1")
+    suspend fun getByNumber(voucherNumber: String): VoucherEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(voucher: VoucherEntity): Long
@@ -285,4 +306,31 @@ interface SettingsDao {
 
     @Query("DELETE FROM users")
     suspend fun deleteAllUsers()
+}
+
+@Dao
+interface SyncDao {
+    @Query("SELECT COUNT(*) FROM sync_outbox WHERE pushed = 0")
+    fun observePendingCount(): Flow<Int>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertOutbox(event: SyncOutboxEntity)
+
+    @Query("SELECT * FROM sync_outbox WHERE pushed = 0 ORDER BY timestampMillis ASC LIMIT :limit")
+    suspend fun getPendingOutbox(limit: Int = 50): List<SyncOutboxEntity>
+
+    @Query("UPDATE sync_outbox SET pushed = 1 WHERE eventId = :eventId")
+    suspend fun markPushed(eventId: String)
+
+    @Query("SELECT EXISTS(SELECT 1 FROM applied_sync_events WHERE eventId = :eventId)")
+    suspend fun isApplied(eventId: String): Boolean
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun markApplied(applied: AppliedSyncEventEntity)
+
+    @Query("DELETE FROM sync_outbox")
+    suspend fun clearOutbox()
+
+    @Query("DELETE FROM applied_sync_events")
+    suspend fun clearApplied()
 }

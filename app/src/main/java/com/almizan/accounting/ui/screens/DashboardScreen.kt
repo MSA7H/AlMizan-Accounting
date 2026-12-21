@@ -47,7 +47,8 @@ fun DashboardScreen(
     onOpenImporters: () -> Unit,
     onOpenSettings: () -> Unit,
     onLoadDemoData: () -> Unit,
-    onLockApp: () -> Unit
+    onLockApp: () -> Unit,
+    onSyncNow: () -> Unit = {}
 ) {
     val dash = state.dashboard
     val baseCur = state.settings.baseCurrency
@@ -99,29 +100,91 @@ fun DashboardScreen(
                             Text(
                                 text = "${state.activeUser?.fullName ?: "المدير"} • ${UserRole.labelAr(state.activeUser?.role ?: UserRole.ADMIN)}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFFCCFBF1)
+                                color = Color(0xFFCCFBF1),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Spacer(Modifier.height(10.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Surface(
                                     shape = RoundedCornerShape(20.dp),
                                     color = Color.White.copy(alpha = 0.16f),
                                     modifier = Modifier.clickable { showInSecondary = !showInSecondary }
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        Icon(Icons.Default.SwapHoriz, contentDescription = null, tint = Color(0xFFFDE68A), modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Default.SwapHoriz, contentDescription = null, tint = Color(0xFFFDE68A), modifier = Modifier.size(15.dp))
                                         Text(
-                                            text = if (showInSecondary) "عرض بـ $secCur" else "عرض بـ $baseCur",
+                                            text = if (showInSecondary) secCur else baseCur,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = Color.White,
                                             fontWeight = FontWeight.Bold
                                         )
                                     }
                                 }
+
+                                // Live Multi-Admin Sync Pill
+                                val syncSt = state.syncStatus
+                                if (state.settings.syncEnabled) {
+                                    val pillBg = when {
+                                        syncSt.hasError -> LossRed.copy(alpha = 0.85f)
+                                        syncSt.pendingCount > 0 -> GoldAccent.copy(alpha = 0.9f)
+                                        else -> Color(0xFF10B981).copy(alpha = 0.35f)
+                                    }
+                                    val pillText = when {
+                                        syncSt.isSyncing -> "مزامنة..."
+                                        syncSt.hasError -> "إعادة المزامنة"
+                                        syncSt.pendingCount > 0 -> "معلّق (${syncSt.pendingCount})"
+                                        else -> "متزامن ✓"
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(20.dp),
+                                        color = pillBg,
+                                        modifier = Modifier.clickable { onSyncNow() }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                if (syncSt.hasError) Icons.Default.SyncProblem else Icons.Default.Sync,
+                                                contentDescription = "مزامنة",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Text(
+                                                text = pillText,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color.White,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Surface(
+                                        shape = RoundedCornerShape(20.dp),
+                                        color = Color.White.copy(alpha = 0.14f),
+                                        modifier = Modifier.clickable(onClick = onOpenSettings)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(Icons.Default.CloudSync, contentDescription = null, tint = Color(0xFFFDE68A), modifier = Modifier.size(14.dp))
+                                            Text("ربط أجهزة", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                                        }
+                                    }
+                                }
+
                                 if (state.settings.pinEnabled) {
                                     Surface(
                                         shape = RoundedCornerShape(20.dp),
@@ -129,12 +192,11 @@ fun DashboardScreen(
                                         modifier = Modifier.clickable(onClick = onLockApp)
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                                         ) {
                                             Icon(Icons.Default.Lock, contentDescription = "قفل", tint = Color.White, modifier = Modifier.size(14.dp))
-                                            Text("قفل", style = MaterialTheme.typography.labelSmall, color = Color.White)
                                         }
                                     }
                                 }

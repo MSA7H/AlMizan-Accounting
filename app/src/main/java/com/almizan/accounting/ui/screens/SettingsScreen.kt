@@ -1,10 +1,15 @@
 package com.almizan.accounting.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -23,9 +28,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.almizan.accounting.data.local.entity.SyncMode
 import com.almizan.accounting.data.local.entity.UserEntity
 import com.almizan.accounting.data.local.entity.UserRole
 import com.almizan.accounting.domain.AccountingCalculator
+import com.almizan.accounting.ui.components.BarcodeScannerDialog
 import com.almizan.accounting.ui.components.DropdownPickerField
 import com.almizan.accounting.ui.components.StatusBadge
 import com.almizan.accounting.ui.theme.*
@@ -35,6 +42,7 @@ import com.almizan.accounting.util.Formatters
 import com.almizan.accounting.util.PrintBridgeClient
 import com.almizan.accounting.util.QrCodeGenerator
 import com.almizan.accounting.util.ShareHelper
+import com.almizan.accounting.util.SyncCodec
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -95,6 +103,17 @@ fun SettingsScreen(
     var invoiceShowSignatureLine by remember(s) { mutableStateOf(s.invoiceShowSignatureLine) }
     var invoiceShowTaxNumber by remember(s) { mutableStateOf(s.invoiceShowTaxNumber) }
 
+    // Multi-Admin Real-Time Sync State (Win7 Bridge LAN + Supabase Free Cloud + Firebase RTDB)
+    var syncEnabled by remember(s) { mutableStateOf(s.syncEnabled) }
+    var syncMode by remember(s) { mutableStateOf(s.syncMode) }
+    var syncShopCode by remember(s) { mutableStateOf(s.syncShopCode) }
+    var syncCloudUrl by remember(s) { mutableStateOf(s.syncCloudUrl) }
+    var syncApiKey by remember(s) { mutableStateOf(s.syncApiKey) }
+    var showSupabaseGuide by remember { mutableStateOf(false) }
+    var showPairingQrDialog by remember { mutableStateOf(false) }
+    var showPairingScanner by remember { mutableStateOf(false) }
+    var showPullSnapshotConfirm by remember { mutableStateOf(false) }
+
     var remotePrinters by remember { mutableStateOf<List<String>>(emptyList()) }
     var bridgeStatusText by remember { mutableStateOf("") }
     var bridgeBusy by remember { mutableStateOf(false) }
@@ -102,6 +121,57 @@ fun SettingsScreen(
     var showUserDialog by remember { mutableStateOf(false) }
     var editingUser by remember { mutableStateOf<UserEntity?>(null) }
     var showResetConfirm by remember { mutableStateOf(false) }
+
+    fun buildCurrentDraftSettings() = s.copy(
+        companyName = companyName.trim().ifBlank { s.companyName },
+        businessActivity = businessActivity.trim(),
+        phone = phone.trim(),
+        address = address.trim(),
+        taxNumber = taxNumber.trim(),
+        invoiceFooter = invoiceFooter.trim(),
+        baseCurrency = baseCurrency,
+        secondaryCurrency = secondaryCurrency,
+        exchangeRate = exchangeRateText.toDoubleOrNull()?.takeIf { it > 0 } ?: s.exchangeRate,
+        defaultTaxRate = defaultTaxText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: s.defaultTaxRate,
+        pinEnabled = pinEnabled,
+        darkMode = darkMode,
+        bridgeHost = bridgeHost.trim(),
+        bridgePort = bridgePortText.toIntOrNull()?.coerceIn(1024, 65535) ?: 9191,
+        bridgeToken = bridgeToken.trim(),
+        defaultA4Printer = defaultA4Printer.trim(),
+        defaultTsplPrinter = defaultTsplPrinter.trim(),
+        labelWidthMm = labelWidthText.toIntOrNull()?.coerceIn(20, 110) ?: 50,
+        labelHeightMm = labelHeightText.toIntOrNull()?.coerceIn(15, 100) ?: 30,
+        labelGapMm = labelGapText.toIntOrNull()?.coerceIn(1, 10) ?: 2,
+        labelDensity = labelDensityText.toIntOrNull()?.coerceIn(1, 15) ?: 10,
+        qrChannelLabel = qrChannelLabel.trim().ifBlank { "قناة التلغرام" },
+        qrChannelUrl = AccountingCalculator.normalizeChannelUrl(qrChannelUrl),
+        showQrOnInvoices = showQrOnInvoices,
+        qrSecondaryLabel = qrSecondaryLabel.trim().ifBlank { "QR الثاني" },
+        qrSecondaryUrl = qrSecondaryUrl.trim().let { u ->
+            if (u.startsWith("@")) AccountingCalculator.normalizeChannelUrl(u) else u
+        },
+        showSecondaryQrOnInvoices = showSecondaryQrOnInvoices,
+        invoiceQrSizePt = invoiceQrSizePt.coerceIn(44, 96),
+        bridgeMonochromeOnly = bridgeMonochromeOnly,
+        bridgePrintDpi = bridgePrintDpi.coerceIn(150, 600),
+        bridgeArchivePdf = bridgeArchivePdf,
+        invoiceTitleSale = invoiceTitleSale.trim().ifBlank { "فاتورة بيع" },
+        invoiceFontScale = invoiceFontScale.coerceIn(0.85f, 1.35f),
+        invoiceMarginPt = invoiceMarginPt.coerceIn(16, 44),
+        invoiceShowPriceTier = invoiceShowPriceTier,
+        invoiceShowItemUnit = invoiceShowItemUnit,
+        invoiceShowNotes = invoiceShowNotes,
+        invoiceShowRemaining = invoiceShowRemaining,
+        invoiceShowSignatureLine = invoiceShowSignatureLine,
+        invoiceShowTaxNumber = invoiceShowTaxNumber,
+        invoiceCopiesDefault = invoiceCopiesText.toIntOrNull()?.coerceIn(1, 20) ?: 1,
+        syncEnabled = syncEnabled,
+        syncMode = syncMode,
+        syncShopCode = SyncCodec.sanitizeShopCode(syncShopCode),
+        syncCloudUrl = syncCloudUrl.trim(),
+        syncApiKey = syncApiKey.trim()
+    )
 
     val restoreLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -116,7 +186,7 @@ fun SettingsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("الإعدادات والأمان والنسخ الاحتياطي", fontWeight = FontWeight.Bold) },
+                title = { Text("الإعدادات والأدمنية والمزامنة", fontWeight = FontWeight.Bold) },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع") } },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = EmeraldDeep,
@@ -135,25 +205,298 @@ fun SettingsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Active User Switcher
+            // Active Admin Switcher (Per-Device — persists independently on Device 1, Device 2, Device 3)
             Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Default.Person, contentDescription = null, tint = EmeraldPrimary)
-                        Text("المستخدم الحالي وتبديل الصلاحيات", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Default.Badge, contentDescription = null, tint = EmeraldPrimary)
+                            Text("الأدمن / البائع النشط على هذا الجهاز", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        }
+                        StatusBadge("جهاز #${state.syncStatus.deviceId}", InfoBlue)
                     }
                     Text(
-                        "الحساب النشط: ${state.activeUser?.fullName ?: ""} (${UserRole.labelAr(state.activeUser?.role ?: UserRole.ADMIN)})",
+                        "الحساب النشط: ${state.activeUser?.fullName ?: ""} (${UserRole.labelAr(state.activeUser?.role ?: UserRole.ADMIN)}) — يظهر اسمه تلقائياً فوق اسم الزبون في جميع فواتير هذا الهاتف.",
                         style = MaterialTheme.typography.bodySmall,
                         color = EmeraldPrimary
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        state.users.filter { it.isActive }.forEach { u ->
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(state.users.filter { it.isActive }, key = { it.id }) { u ->
                             FilterChip(
                                 selected = state.activeUser?.id == u.id,
                                 onClick = { viewModel.switchUser(u) },
                                 label = { Text("${u.fullName} (${UserRole.labelAr(u.role)})") }
                             )
+                        }
+                    }
+                }
+            }
+
+            // Multi-Admin Real-Time Cloud & LAN Synchronization Card (Iraq-Compatible: Win7 Bridge + Supabase + Firebase RTDB)
+            Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Default.CloudSync, contentDescription = null, tint = InfoBlue)
+                            Text("المزامنة الفورية بين أجهزة الأدمنية", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        }
+                        val st = state.syncStatus
+                        if (syncEnabled) {
+                            StatusBadge(
+                                text = when {
+                                    st.isSyncing -> "جاري المزامنة..."
+                                    st.hasError -> "خطأ اتصال"
+                                    st.pendingCount > 0 -> "معلّق: ${st.pendingCount}"
+                                    else -> "متزامن ✓"
+                                },
+                                color = when {
+                                    st.hasError -> LossRed
+                                    st.pendingCount > 0 -> GoldAccent
+                                    else -> ProfitGreen
+                                }
+                            )
+                        }
+                    }
+
+                    Text(
+                        "شارك البرنامج على 3 أجهزة أو أكثر بنفس الوقت: أي منتج يضيفه أدمن يظهر عند الجميع، وأي فاتورة بيع تتأتمت فوراً مع المخازن والأرصدة بدون تعارض، مع إرسال الطباعة لنفس جسر ويندوز 7.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("تفعيل المزامنة التلقائية الفورية", fontWeight = FontWeight.Bold)
+                            Text("مزامنة فورية عند كل حركة + فحص تلقائي كل 4 ثوانٍ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = syncEnabled, onCheckedChange = { if (isAdmin) syncEnabled = it }, enabled = isAdmin)
+                    }
+
+                    Text("اختر وضع المزامنة (جميعها تعمل في العراق 100%):", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item {
+                            FilterChip(
+                                selected = syncMode == SyncMode.WINDOWS_BRIDGE,
+                                onClick = { if (isAdmin) syncMode = SyncMode.WINDOWS_BRIDGE },
+                                enabled = isAdmin,
+                                label = { Text("1) جسر ويندوز 7 (شبكة المحل)") },
+                                leadingIcon = { Icon(Icons.Default.Wifi, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = syncMode == SyncMode.SUPABASE,
+                                onClick = { if (isAdmin) syncMode = SyncMode.SUPABASE },
+                                enabled = isAdmin,
+                                label = { Text("2) Supabase (سحابة مجانية)") },
+                                leadingIcon = { Icon(Icons.Default.Cloud, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = syncMode == SyncMode.FIREBASE_RTDB,
+                                onClick = { if (isAdmin) syncMode = SyncMode.FIREBASE_RTDB },
+                                enabled = isAdmin,
+                                label = { Text("3) Firebase RTDB") },
+                                leadingIcon = { Icon(Icons.Default.Storage, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = syncShopCode,
+                        onValueChange = { syncShopCode = it },
+                        label = { Text("رمز المحل المشترك (Shop Code — يطابق كل الأجهزة)") },
+                        placeholder = { Text("almizan_shop") },
+                        enabled = isAdmin,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    if (syncMode == SyncMode.WINDOWS_BRIDGE) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = EmeraldLight.copy(alpha = 0.45f)
+                        ) {
+                            Text(
+                                "وضع جسر ويندوز 7: لا يحتاج إنترنت ولا أي حساب سحابي! شغّل AlMizan-PrintBridge-Win7-x86.exe (v1.5) على حاسوب المحل واضبط الـ IP في قسم «جسر طباعة ويندوز 7» بالأسفل.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = EmeraldDeep,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = syncCloudUrl,
+                            onValueChange = { syncCloudUrl = it },
+                            label = {
+                                Text(
+                                    if (syncMode == SyncMode.SUPABASE) "رابط مشروع Supabase (Project URL)"
+                                    else "رابط قاعدة Firebase RTDB (Database URL)"
+                                )
+                            },
+                            placeholder = {
+                                Text(
+                                    if (syncMode == SyncMode.SUPABASE) "https://xxxx.supabase.co"
+                                    else "https://xxxx-default-rtdb.firebaseio.com"
+                                )
+                            },
+                            enabled = isAdmin,
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = syncApiKey,
+                            onValueChange = { syncApiKey = it },
+                            label = {
+                                Text(
+                                    if (syncMode == SyncMode.SUPABASE) "مفتاح Supabase (anon public key)"
+                                    else "مفتاح Firebase Secret (اختياري في Test Mode)"
+                                )
+                            },
+                            enabled = isAdmin,
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (syncMode == SyncMode.SUPABASE) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText("AlMizan Supabase SQL", SyncCodec.SUPABASE_SETUP_SQL))
+                                        viewModel.emitMessage("تم نسخ كود SQL لتجهيز جداول Supabase بنجاح ✓")
+                                    },
+                                    modifier = Modifier.weight(1.3f)
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("نسخ كود SQL", style = MaterialTheme.typography.labelMedium)
+                                }
+                                OutlinedButton(
+                                    onClick = { showSupabaseGuide = !showSupabaseGuide },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(if (showSupabaseGuide) "إخفاء الشرح" else "طريقة التفعيل", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                            if (showSupabaseGuide) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = InfoBlue.copy(alpha = 0.08f)
+                                ) {
+                                    Text(
+                                        "1. افتح supabase.com وسجّل دخول مجاناً بحساب GitHub (يعمل في العراق بدون بطاقة).\n" +
+                                            "2. أنشئ مشروعاً جديداً (New Project) ثم افتح SQL Editor وألصق كود SQL المنسوخ واضغط Run.\n" +
+                                            "3. من Project Settings -> API انسخ Project URL ومفتاح anon public وألصقهما هنا، ثم اضغط حفظ وارفع النسخة الأساسية!",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (state.syncStatus.lastStatusText.isNotBlank()) {
+                        val lastTime = if (state.syncStatus.lastSyncAtMillis > 0L) {
+                            " • آخر مزامنة: ${Formatters.formatDateTime(state.syncStatus.lastSyncAtMillis)}"
+                        } else ""
+                        Text(
+                            "${state.syncStatus.lastStatusText}$lastTime",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (state.syncStatus.hasError) LossRed else ProfitGreen,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    // Sync Actions Row 1: Save & Sync Now
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                viewModel.saveSettings(buildCurrentDraftSettings())
+                            },
+                            enabled = isAdmin,
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldDeep)
+                        ) {
+                            Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("حفظ المزامنة")
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                viewModel.saveSettings(buildCurrentDraftSettings())
+                                viewModel.syncNow(silent = false)
+                            },
+                            enabled = syncEnabled && !state.syncStatus.isSyncing,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("مزامنة الآن")
+                        }
+                    }
+
+                    // Sync Actions Row 2: Initial Base Snapshot Publish (Device 1) & Pull (Devices 2 & 3)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.saveSettings(buildCurrentDraftSettings())
+                                viewModel.publishBaseSnapshotToCloud()
+                            },
+                            enabled = isAdmin && !state.syncStatus.isSyncing,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("رفع نسخة أساسية", style = MaterialTheme.typography.labelMedium)
+                        }
+                        OutlinedButton(
+                            onClick = { showPullSnapshotConfirm = true },
+                            enabled = !state.syncStatus.isSyncing,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("سحب (جهاز جديد)", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+
+                    // Sync Actions Row 3: 1-Tap QR Pairing between Devices 1, 2, 3!
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                viewModel.saveSettings(buildCurrentDraftSettings())
+                                showPairingQrDialog = true
+                            },
+                            enabled = isAdmin,
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(containerColor = InfoBlue)
+                        ) {
+                            Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("عرض QR للربط", style = MaterialTheme.typography.labelMedium)
+                        }
+                        Button(
+                            onClick = { showPairingScanner = true },
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(containerColor = GoldAccent, contentColor = Color(0xFF0F172A))
+                        ) {
+                            Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("مسح QR للربط", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }
@@ -726,64 +1069,17 @@ fun SettingsScreen(
 
             Button(
                 onClick = {
-                    val rate = exchangeRateText.toDoubleOrNull()?.takeIf { it > 0 } ?: s.exchangeRate
-                    val tax = defaultTaxText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: s.defaultTaxRate
-                    val bPort = bridgePortText.toIntOrNull()?.coerceIn(1024, 65535) ?: 9191
-                    val lW = labelWidthText.toIntOrNull()?.coerceIn(20, 110) ?: 50
-                    val lH = labelHeightText.toIntOrNull()?.coerceIn(15, 100) ?: 30
-                    val lG = labelGapText.toIntOrNull()?.coerceIn(1, 10) ?: 2
-                    val lD = labelDensityText.toIntOrNull()?.coerceIn(1, 15) ?: 10
-                    val copiesDef = invoiceCopiesText.toIntOrNull()?.coerceIn(1, 20) ?: 1
-                    viewModel.saveSettings(
-                        s.copy(
-                            companyName = companyName.trim().ifBlank { s.companyName },
-                            businessActivity = businessActivity.trim(),
-                            phone = phone.trim(),
-                            address = address.trim(),
-                            taxNumber = taxNumber.trim(),
-                            invoiceFooter = invoiceFooter.trim(),
-                            baseCurrency = baseCurrency,
-                            secondaryCurrency = secondaryCurrency,
-                            exchangeRate = rate,
-                            defaultTaxRate = tax,
-                            pinEnabled = pinEnabled,
-                            darkMode = darkMode,
-                            bridgeHost = bridgeHost.trim(),
-                            bridgePort = bPort,
-                            bridgeToken = bridgeToken.trim(),
-                            defaultA4Printer = defaultA4Printer.trim(),
-                            defaultTsplPrinter = defaultTsplPrinter.trim(),
-                            labelWidthMm = lW,
-                            labelHeightMm = lH,
-                            labelGapMm = lG,
-                            labelDensity = lD,
-                            qrChannelLabel = qrChannelLabel.trim().ifBlank { "قناة التلغرام" },
-                            qrChannelUrl = AccountingCalculator.normalizeChannelUrl(qrChannelUrl),
-                            showQrOnInvoices = showQrOnInvoices,
-                            qrSecondaryLabel = qrSecondaryLabel.trim().ifBlank { "QR الثاني" },
-                            qrSecondaryUrl = qrSecondaryUrl.trim().let { u ->
-                                if (u.startsWith("@")) AccountingCalculator.normalizeChannelUrl(u) else u
-                            },
-                            showSecondaryQrOnInvoices = showSecondaryQrOnInvoices,
-                            invoiceQrSizePt = invoiceQrSizePt.coerceIn(44, 96),
-                            bridgeMonochromeOnly = bridgeMonochromeOnly,
-                            bridgePrintDpi = bridgePrintDpi.coerceIn(150, 600),
-                            bridgeArchivePdf = bridgeArchivePdf,
-                            invoiceTitleSale = invoiceTitleSale.trim().ifBlank { "فاتورة بيع" },
-                            invoiceFontScale = invoiceFontScale.coerceIn(0.85f, 1.35f),
-                            invoiceMarginPt = invoiceMarginPt.coerceIn(16, 44),
-                            invoiceShowPriceTier = invoiceShowPriceTier,
-                            invoiceShowItemUnit = invoiceShowItemUnit,
-                            invoiceShowNotes = invoiceShowNotes,
-                            invoiceShowRemaining = invoiceShowRemaining,
-                            invoiceShowSignatureLine = invoiceShowSignatureLine,
-                            invoiceShowTaxNumber = invoiceShowTaxNumber,
-                            invoiceCopiesDefault = copiesDef
-                        )
-                    )
-                    if (bridgeHost.isNotBlank() && (defaultA4Printer.isNotBlank() || defaultTsplPrinter.isNotBlank())) {
+                    val updated = buildCurrentDraftSettings()
+                    viewModel.saveSettings(updated)
+                    if (updated.bridgeHost.isNotBlank() && (updated.defaultA4Printer.isNotBlank() || updated.defaultTsplPrinter.isNotBlank())) {
                         scope.launch {
-                            PrintBridgeClient.saveRemotePrinters(bridgeHost.trim(), bPort, bridgeToken.trim(), defaultA4Printer.trim(), defaultTsplPrinter.trim())
+                            PrintBridgeClient.saveRemotePrinters(
+                                updated.bridgeHost,
+                                updated.bridgePort,
+                                updated.bridgeToken,
+                                updated.defaultA4Printer,
+                                updated.defaultTsplPrinter
+                            )
                         }
                     }
                 },
@@ -796,31 +1092,49 @@ fun SettingsScreen(
                 Text("حفظ كافة الإعدادات", fontWeight = FontWeight.Bold)
             }
 
-            // Users Management (Admin Only)
+            // Multi-Admin & Users Management (Admin Only)
             if (isAdmin) {
+                val adminCount = state.users.count { it.role == UserRole.ADMIN && it.isActive }
                 Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("إدارة المستخدمين والصلاحيات", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("إدارة الأدمنية والمستخدمين ($adminCount أدمن)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text(
+                                    "أضف أكثر من أدمن بصلاحيات بيع ومخازن وطباعة كاملة؛ يتزامن حسابهم مع بقية الأجهزة ويظهر اسم كل أدمن تلقائياً فوق اسم الزبون في فواتيره.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
                             FilledTonalButton(onClick = { showUserDialog = true }) {
-                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("مستخدم")
+                                Text("أدمن جديد")
                             }
                         }
                         state.users.forEach { u ->
+                            val isCurrent = state.activeUser?.id == u.id
                             HorizontalDivider()
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column {
-                                    Text(u.fullName, fontWeight = FontWeight.SemiBold)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(u.fullName, fontWeight = FontWeight.SemiBold)
+                                        if (isCurrent) {
+                                            StatusBadge("نشط هنا", ProfitGreen)
+                                        }
+                                    }
                                     Text("@${u.username}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    StatusBadge(UserRole.labelAr(u.role), EmeraldPrimary)
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    StatusBadge(
+                                        UserRole.labelAr(u.role),
+                                        if (u.role == UserRole.ADMIN) EmeraldPrimary else InfoBlue
+                                    )
                                     IconButton(onClick = { editingUser = u }, modifier = Modifier.size(32.dp)) {
                                         Icon(Icons.Default.Edit, contentDescription = "تعديل", tint = InfoBlue, modifier = Modifier.size(18.dp))
                                     }
@@ -902,6 +1216,95 @@ fun SettingsScreen(
         )
     }
 
+    if (showPairingQrDialog) {
+        val draftCfg = buildCurrentDraftSettings()
+        val qrPayload = remember(draftCfg) { SyncCodec.encodePairingQr(draftCfg) }
+        val qrBmp = remember(qrPayload) { QrCodeGenerator.generateQrBitmap(qrPayload, 520) }
+        AlertDialog(
+            onDismissRequest = { showPairingQrDialog = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Default.QrCode2, contentDescription = null, tint = EmeraldPrimary)
+                    Text("رمز QR لربط أجهزة الأدمنية", fontWeight = FontWeight.Bold)
+                }
+            },
+            text = {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (qrBmp != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(230.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.White)
+                                .padding(10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Image(
+                                bitmap = qrBmp.asImageBitmap(),
+                                contentDescription = "Pairing QR",
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+                    Text(
+                        "الوضع: ${SyncMode.labelAr(draftCfg.syncMode)}\nرمز المحل: ${draftCfg.syncShopCode}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Bold,
+                        color = EmeraldDeep
+                    )
+                    Text(
+                        "قبل المسح، اضغط «رفع نسخة أساسية» من هذا الجهاز أولاً.\n" +
+                            "ثم على الهاتف الثاني أو الثالث: افتح الإعدادات ← اضغط «مسح QR للربط» وامسح هذا الرمز ليتم نسخ إعدادات المزامنة وجسر الطباعة وسحب كل المنتجات والأدمنية فوراً!",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = { showPairingQrDialog = false }) { Text("إغلاق") }
+            }
+        )
+    }
+
+    if (showPairingScanner) {
+        BarcodeScannerDialog(
+            title = "امسح QR الربط من الجهاز الرئيسي",
+            continuousMode = false,
+            onBarcodeScanned = { scanned ->
+                showPairingScanner = false
+                viewModel.applyPairingQr(scanned, autoPullSnapshot = true)
+            },
+            onDismiss = { showPairingScanner = false }
+        )
+    }
+
+    if (showPullSnapshotConfirm) {
+        AlertDialog(
+            onDismissRequest = { showPullSnapshotConfirm = false },
+            title = { Text("سحب النسخة الأساسية للجهاز الجديد", fontWeight = FontWeight.Bold, color = InfoBlue) },
+            text = {
+                Text(
+                    "سيتم سحب كامل المنتجات والمخازن والعملاء والأدمنية والفواتير من مركز المزامنة (${SyncMode.labelAr(syncMode)}) واستبدال البيانات المحلية على هذا الهاتف، ثم تفعيل المزامنة الفورية المستمرة."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showPullSnapshotConfirm = false
+                        viewModel.saveSettings(buildCurrentDraftSettings().copy(syncEnabled = true))
+                        viewModel.pullBaseSnapshotFromCloud()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = InfoBlue)
+                ) { Text("نعم، اسحب النسخة الآن") }
+            },
+            dismissButton = { TextButton(onClick = { showPullSnapshotConfirm = false }) { Text("إلغاء") } }
+        )
+    }
+
     if (showResetConfirm) {
         AlertDialog(
             onDismissRequest = { showResetConfirm = false },
@@ -930,15 +1333,28 @@ private fun UserEditorDialog(
     var fullName by remember { mutableStateOf(existing?.fullName ?: "") }
     var username by remember { mutableStateOf(existing?.username ?: "") }
     var pin by remember { mutableStateOf("") }
-    var role by remember { mutableStateOf(existing?.role ?: UserRole.ACCOUNTANT) }
+    // Default new users to ADMIN so adding extra Admins for 2nd/3rd devices is effortless
+    var role by remember { mutableStateOf(existing?.role ?: UserRole.ADMIN) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (existing == null) "إضافة مستخدم جديد" else "تعديل مستخدم", fontWeight = FontWeight.Bold) },
+        title = { Text(if (existing == null) "إضافة أدمن / مستخدم جديد" else "تعديل بيانات المستخدم", fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = fullName, onValueChange = { fullName = it }, label = { Text("الاسم الكامل *") }, singleLine = true)
-                OutlinedTextField(value = username, onValueChange = { username = it }, label = { Text("اسم المستخدم *") }, singleLine = true)
+                OutlinedTextField(
+                    value = fullName,
+                    onValueChange = { fullName = it },
+                    label = { Text("الاسم الكامل (يظهر كبائع في الفاتورة) *") },
+                    placeholder = { Text("مثال: أحمد — أدمن 2") },
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = username,
+                    onValueChange = { username = it },
+                    label = { Text("اسم المستخدم بالإنجليزي *") },
+                    placeholder = { Text("مثال: admin2") },
+                    singleLine = true
+                )
                 OutlinedTextField(
                     value = pin,
                     onValueChange = { if (it.length <= 6) pin = it },
@@ -950,7 +1366,12 @@ private fun UserEditorDialog(
                     label = "الصلاحية",
                     selectedText = UserRole.labelAr(role),
                     options = listOf(UserRole.ADMIN, UserRole.ACCOUNTANT, UserRole.CASHIER),
-                    itemLabel = { UserRole.labelAr(it) },
+                    itemLabel = {
+                        when (it) {
+                            UserRole.ADMIN -> "مدير النظام / أدمن (كامل الصلاحيات)"
+                            else -> UserRole.labelAr(it)
+                        }
+                    },
                     onSelect = { role = it }
                 )
             }
@@ -978,4 +1399,5 @@ private fun InvoiceSettingToggle(
         Switch(checked = checked, onCheckedChange = { if (enabled) onCheckedChange(it) }, enabled = enabled)
     }
 }
+
 

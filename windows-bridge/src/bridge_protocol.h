@@ -13,6 +13,7 @@ std::vector<uint8_t> base64Decode(const std::string& input);
 std::string jsonEscape(const std::string& s);
 std::string extractJsonString(const std::string& json, const std::string& key, const std::string& defaultVal = "");
 int extractJsonInt(const std::string& json, const std::string& key, int defaultVal = 0);
+int64_t extractJsonInt64(const std::string& json, const std::string& key, int64_t defaultVal = 0);
 std::vector<std::string> extractJsonStringArray(const std::string& json, const std::string& key);
 
 struct HttpRequest {
