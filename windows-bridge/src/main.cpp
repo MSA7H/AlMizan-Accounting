@@ -87,7 +87,7 @@ std::string buildStatusJson() {
     LeaveCriticalSection(&g_lock);
 
     std::ostringstream oss;
-    oss << "{\"ok\":true,\"app\":\"AlMizanPrintBridge\",\"version\":\"1.3.0\",\"os\":\"Windows 32-bit\","
+    oss << "{\"ok\":true,\"app\":\"AlMizanPrintBridge\",\"version\":\"1.3.1\",\"os\":\"Windows 32-bit\","
         << "\"computerName\":\"" << jsonEscape(pc) << "\","
         << "\"ip\":\"" << jsonEscape(ip) << "\","
         << "\"port\":" << cfg.port << ","
@@ -159,7 +159,7 @@ void handleHttpClient(SOCKET client) {
         return;
     }
 
-    constexpr size_t MAX_BODY_BYTES = 64 * 1024 * 1024; // 64 MB for multi-page 300-DPI A4 PDF + PNGs
+    constexpr size_t MAX_BODY_BYTES = 96 * 1024 * 1024; // 96 MB for multi-page 600-DPI A4 PDF + PNGs
     if (contentLength > MAX_BODY_BYTES) {
         sendAll(client, buildHttpResponse(413, "Payload Too Large", "application/json; charset=utf-8", "{\"ok\":false,\"message\":\"حجم ملف الطباعة كبير جداً\"}"));
         closesocket(client);
@@ -224,6 +224,7 @@ void handleHttpClient(SOCKET client) {
         std::string title = extractJsonString(req.body, "title", "AlMizan A4 Invoice");
         int copies = extractJsonInt(req.body, "copies", 1);
         bool monochrome = extractJsonInt(req.body, "monochrome", 1) != 0;
+        int requestedDpi = extractJsonInt(req.body, "dpi", 600);
         auto pagesB64 = extractJsonStringArray(req.body, "pagesBase64");
 
         // Optional High-Res PDF Archive saved cleanly in printed_pdfs/
@@ -245,22 +246,22 @@ void handleHttpClient(SOCKET client) {
         std::string err;
         bool ok = false;
         if (!decodedPages.empty()) {
-            ok = printA4PngPages(printer, title, decodedPages, copies, monochrome, err);
+            ok = printA4PngPages(printer, title, decodedPages, copies, monochrome, requestedDpi, err);
         } else if (!savedPdfPath.empty()) {
             std::wstring pdfW = utf8ToWide(savedPdfPath);
             std::wstring prnW = L"\"" + utf8ToWide(printer) + L"\"";
             HINSTANCE res = ShellExecuteW(nullptr, L"printto", pdfW.c_str(), prnW.c_str(), nullptr, SW_HIDE);
             ok = reinterpret_cast<intptr_t>(res) > 32;
-            if (!ok) err = "فشلت طباعة PDF المباشرة عبر ويندوز (تأكد من وجود قارئ PDF أو أرسل صفحات 300 DPI)";
+            if (!ok) err = "فشلت طباعة PDF المباشرة عبر ويندوز (تأكد من وجود قارئ PDF أو أرسل صفحات 600 DPI)";
         } else {
             err = "لا توجد صفحات أو ملف PDF للطباعة";
         }
 
         if (ok) {
             ++g_jobCount;
-            std::string modeTag = monochrome ? "B&W" : "COLOR";
+            std::string modeTag = (monochrome ? "B&W " : "COLOR ") + std::to_string(requestedDpi) + "DPI";
             appendLog("A4 PRINT OK [" + modeTag + "] | " + title + " | " + std::to_string(std::max<size_t>(1, decodedPages.size())) + " page(s) -> " + printer);
-            std::string body = "{\"ok\":true,\"message\":\"تمت طباعة مستند A4 (" + std::string(monochrome ? "أبيض وأسود" : "ملون") + ") بنجاح\",\"pages\":" + std::to_string(decodedPages.size()) + ",\"printer\":\"" + jsonEscape(printer) + "\"}";
+            std::string body = "{\"ok\":true,\"message\":\"تمت طباعة مستند A4 (" + std::string(monochrome ? "أبيض وأسود" : "ملون") + " • " + std::to_string(requestedDpi) + " DPI) بنجاح\",\"pages\":" + std::to_string(decodedPages.size()) + ",\"printer\":\"" + jsonEscape(printer) + "\"}";
             response = buildHttpResponse(200, "OK", "application/json; charset=utf-8", body);
         } else {
             appendLog("A4 PRINT FAIL | " + title + " -> " + err);
@@ -413,7 +414,7 @@ DWORD WINAPI udpDiscoveryThread(LPVOID) {
             LeaveCriticalSection(&g_lock);
 
             std::ostringstream reply;
-            reply << "{\"app\":\"AlMizanPrintBridge\",\"version\":\"1.3.0\","
+            reply << "{\"app\":\"AlMizanPrintBridge\",\"version\":\"1.3.1\","
                   << "\"host\":\"" << jsonEscape(getComputerNameUtf8()) << "\","
                   << "\"ip\":\"" << jsonEscape(getLocalLanIpUtf8()) << "\","
                   << "\"port\":" << cfg.port << ","

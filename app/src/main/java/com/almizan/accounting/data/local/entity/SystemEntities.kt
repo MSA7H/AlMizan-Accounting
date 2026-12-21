@@ -53,7 +53,7 @@ data class CompanySettingsEntity(
     val showQrOnInvoices: Boolean = true,
     // Professional Invoice Print Customization for Windows 7 Bridge (High-Res PDF & B&W Laser)
     val bridgeMonochromeOnly: Boolean = true,     // طباعة الجسر بالأبيض والأسود فقط
-    val bridgePrintDpi: Int = 300,                // دقة الطباعة العالية (300 DPI)
+    val bridgePrintDpi: Int = 600,                // دقة الطباعة الفائقة (200 / 300 / 600 DPI)
     val bridgeArchivePdf: Boolean = true,         // حفظ نسخة PDF عالية الدقة على الجسر
     val invoiceTitleSale: String = "فاتورة مبيعات",
     val invoiceFontScale: Float = 1.0f,           // 0.85, 1.0, 1.15, 1.30

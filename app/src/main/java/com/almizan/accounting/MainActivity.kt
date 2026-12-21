@@ -341,8 +341,8 @@ private fun MoreHubScreen(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
                 ) {
                     Column(modifier = Modifier.fillMaxWidth().padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("نظام الميزان للمحاسبة المتكامل v1.3", fontWeight = FontWeight.Bold, color = EmeraldPrimary)
-                        Text("بحث فوري • استوديو صور • واتساب مباشر • طباعة A4 أبيض وأسود 300 DPI • باركود TSPL موسط", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("نظام الميزان للمحاسبة المتكامل v1.3.1", fontWeight = FontWeight.Bold, color = EmeraldPrimary)
+                        Text("بحث فوري • استوديو صور • واتساب مباشر • طباعة A4 أبيض وأسود 600 DPI • باركود TSPL موسط", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }

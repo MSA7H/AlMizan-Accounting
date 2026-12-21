@@ -322,7 +322,7 @@ bool saveArchivedPdf(
     return true;
 }
 
-static HDC createA4PrinterDC(const std::wstring& printerW, bool monochrome, std::vector<uint8_t>& devModeBuf) {
+static HDC createA4PrinterDC(const std::wstring& printerW, bool monochrome, int requestedDpi, std::vector<uint8_t>& devModeBuf) {
     HANDLE hPrinter = nullptr;
     DEVMODEW* pDevMode = nullptr;
     if (OpenPrinterW(const_cast<LPWSTR>(printerW.c_str()), &hPrinter, nullptr)) {
@@ -335,6 +335,11 @@ static HDC createA4PrinterDC(const std::wstring& printerW, bool monochrome, std:
                 pDevMode->dmPaperSize = DMPAPER_A4;
                 pDevMode->dmOrientation = DMORIENT_PORTRAIT;
                 pDevMode->dmColor = monochrome ? DMCOLOR_MONOCHROME : DMCOLOR_COLOR;
+                if (requestedDpi >= 150 && requestedDpi <= 1200) {
+                    pDevMode->dmFields |= DM_PRINTQUALITY | DM_YRESOLUTION;
+                    pDevMode->dmPrintQuality = static_cast<short>(requestedDpi);
+                    pDevMode->dmYResolution = static_cast<short>(requestedDpi);
+                }
                 DocumentPropertiesW(nullptr, hPrinter, const_cast<LPWSTR>(printerW.c_str()), pDevMode, pDevMode, DM_IN_BUFFER | DM_OUT_BUFFER);
             } else {
                 pDevMode = nullptr;
@@ -351,6 +356,7 @@ bool printA4PngPages(
     const std::vector<std::vector<uint8_t>>& pngPages,
     int copies,
     bool monochrome,
+    int requestedDpi,
     std::string& outError
 ) {
     if (pngPages.empty()) {
@@ -363,11 +369,12 @@ bool printA4PngPages(
         return false;
     }
     int safeCopies = std::max(1, std::min(copies, 20));
+    int safeDpi = std::max(150, std::min(requestedDpi, 1200));
     std::wstring printerW = utf8ToWide(target);
     std::wstring titleW = utf8ToWide(docTitleUtf8.empty() ? "AlMizan A4 Document" : docTitleUtf8);
 
     std::vector<uint8_t> dmBuf;
-    HDC hdc = createA4PrinterDC(printerW, monochrome, dmBuf);
+    HDC hdc = createA4PrinterDC(printerW, monochrome, safeDpi, dmBuf);
     if (!hdc) {
         outError = "تعذر الاتصال بطابعة A4: " + target + " (رمز الخطأ " + std::to_string(GetLastError()) + ")";
         return false;
@@ -444,6 +451,7 @@ bool printA4PngPages(
                 graphics.SetPageUnit(Gdiplus::UnitPixel);
                 graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
                 graphics.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
+                graphics.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
 
                 float imgW = static_cast<float>(bmp->GetWidth());
                 float imgH = static_cast<float>(bmp->GetHeight());
@@ -488,7 +496,7 @@ bool printTestA4Page(
     }
     std::wstring printerW = utf8ToWide(target);
     std::vector<uint8_t> dmBuf;
-    HDC hdc = createA4PrinterDC(printerW, true, dmBuf);
+    HDC hdc = createA4PrinterDC(printerW, true, 600, dmBuf);
     if (!hdc) {
         outError = "تعذر فتح طابعة A4: " + target;
         return false;

@@ -495,21 +495,27 @@ fun SettingsScreen(
                         Switch(checked = bridgeMonochromeOnly, onCheckedChange = { if (isAdmin) bridgeMonochromeOnly = it }, enabled = isAdmin)
                     }
 
-                    // Print DPI selector (200 vs 300 DPI)
+                    // Print DPI selector (200 / 300 / 600 DPI)
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("دقة PDF المرسلة إلى جسر الطباعة:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(
+                                selected = bridgePrintDpi == 600,
+                                onClick = { if (isAdmin) bridgePrintDpi = 600 },
+                                enabled = isAdmin,
+                                label = { Text("600 DPI (ليزر فائق)") }
+                            )
                             FilterChip(
                                 selected = bridgePrintDpi == 300,
                                 onClick = { if (isAdmin) bridgePrintDpi = 300 },
                                 enabled = isAdmin,
-                                label = { Text("300 DPI (عالي الدقة ليزر)") }
+                                label = { Text("300 DPI") }
                             )
                             FilterChip(
                                 selected = bridgePrintDpi == 200,
                                 onClick = { if (isAdmin) bridgePrintDpi = 200 },
                                 enabled = isAdmin,
-                                label = { Text("200 DPI (سريع)") }
+                                label = { Text("200 DPI") }
                             )
                         }
                     }
@@ -647,7 +653,7 @@ fun SettingsScreen(
                             qrChannelUrl = AccountingCalculator.normalizeChannelUrl(qrChannelUrl),
                             showQrOnInvoices = showQrOnInvoices,
                             bridgeMonochromeOnly = bridgeMonochromeOnly,
-                            bridgePrintDpi = bridgePrintDpi.coerceIn(150, 300),
+                            bridgePrintDpi = bridgePrintDpi.coerceIn(150, 600),
                             bridgeArchivePdf = bridgeArchivePdf,
                             invoiceTitleSale = invoiceTitleSale.trim().ifBlank { "فاتورة بيع" },
                             invoiceFontScale = invoiceFontScale.coerceIn(0.85f, 1.35f),

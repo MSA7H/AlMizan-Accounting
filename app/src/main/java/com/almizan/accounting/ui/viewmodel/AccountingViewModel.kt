@@ -566,7 +566,7 @@ class AccountingViewModel(private val repo: AccountingRepository) : ViewModel() 
             return
         }
         val finalCopies = (copies ?: cfg.invoiceCopiesDefault).coerceIn(1, 20)
-        val dpi = cfg.bridgePrintDpi.coerceIn(150, 300)
+        val dpi = cfg.bridgePrintDpi.coerceIn(150, 600)
         viewModelScope.launch {
             val modeLabel = if (cfg.bridgeMonochromeOnly) "أبيض وأسود" else "ملوّن"
             emitMessage("جاري إرسال الفاتورة ($modeLabel • ${dpi} DPI PDF) عبر جسر ويندوز 7...")

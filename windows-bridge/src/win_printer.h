@@ -40,6 +40,7 @@ bool printA4PngPages(
     const std::vector<std::vector<uint8_t>>& pngPages,
     int copies,
     bool monochrome,
+    int requestedDpi,
     std::string& outError
 );
 

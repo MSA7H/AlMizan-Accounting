@@ -148,9 +148,9 @@ object PrintBridgeClient {
     }
 
     /**
-     * Renders every page of a High-Res A4 PDF at the configured DPI (default 300 DPI = 2480x3508 px)
-     * and optionally includes the raw High-Res PDF file (pdfBase64) for Windows 7 archival/printing,
-     * with monochrome B&W laser optimization enabled by default.
+     * Renders every page of a High-Res A4 PDF at the configured DPI (200 / 300 / 600 DPI;
+     * 600 DPI = 4960x7016 px native laser sharpness) and optionally includes the raw High-Res PDF
+     * file (pdfBase64) for Windows 7 archival/printing, with monochrome B&W laser optimization enabled by default.
      */
     suspend fun printA4PdfViaBridge(
         host: String,
@@ -160,7 +160,7 @@ object PrintBridgeClient {
         documentTitle: String,
         pdfFile: File,
         copies: Int = 1,
-        dpi: Int = 300,
+        dpi: Int = 600,
         monochrome: Boolean = true,
         archivePdf: Boolean = true
     ): Result<String> = withContext(Dispatchers.IO) {
@@ -168,7 +168,8 @@ object PrintBridgeClient {
             val cleanHost = normalizeHost(host)
             require(cleanHost.isNotBlank()) { "لم يتم ضبط عنوان جسر الطباعة (ويندوز 7) في الإعدادات" }
 
-            val pagesBase64 = renderPdfToBase64PngPages(pdfFile, dpi)
+            val safeDpi = dpi.coerceIn(150, 600)
+            val (pagesBase64, effectiveDpi) = renderPdfToBase64PngPages(pdfFile, safeDpi)
             require(pagesBase64.isNotEmpty()) { "تعذر تحويل ملف الفاتورة إلى صفحات A4 للطباعة" }
 
             val payload = JsonObject().apply {
@@ -176,6 +177,7 @@ object PrintBridgeClient {
                 addProperty("title", documentTitle)
                 addProperty("copies", copies.coerceIn(1, 20))
                 addProperty("monochrome", if (monochrome) 1 else 0)
+                addProperty("dpi", effectiveDpi)
                 if (archivePdf && pdfFile.exists()) {
                     addProperty("pdfBase64", Base64.encodeToString(pdfFile.readBytes(), Base64.NO_WRAP))
                 }
@@ -190,7 +192,7 @@ object PrintBridgeClient {
                 urlStr = "http://$cleanHost:$port/api/print/a4-pdf",
                 token = token,
                 jsonBody = bodyJson,
-                timeoutMs = 35000
+                timeoutMs = 60000
             )
             if (code == 404) {
                 val fallback = httpRequest(
@@ -198,7 +200,7 @@ object PrintBridgeClient {
                     urlStr = "http://$cleanHost:$port/api/print/a4-images",
                     token = token,
                     jsonBody = bodyJson,
-                    timeoutMs = 35000
+                    timeoutMs = 60000
                 )
                 code = fallback.first
                 body = fallback.second
@@ -207,7 +209,7 @@ object PrintBridgeClient {
             if (code !in 200..299 || obj?.get("ok")?.asBoolean != true) {
                 error(obj?.get("message")?.asString ?: "فشلت طباعة A4 عبر الجسر (HTTP $code)")
             }
-            obj.get("message")?.asString ?: "تمت طباعة A4 بنجاح ✓"
+            obj.get("message")?.asString ?: "تمت طباعة A4 بدقة $effectiveDpi DPI بنجاح ✓"
         }
     }
 
@@ -271,32 +273,50 @@ object PrintBridgeClient {
         }
     }
 
-    private fun renderPdfToBase64PngPages(pdfFile: File, dpi: Int = 300): List<String> {
-        val result = mutableListOf<String>()
-        // A4 width = 8.27 inches -> 200 DPI = 1654px, 300 DPI = 2480px
-        val targetWidth = ((8.27f * dpi.coerceIn(150, 300)).toInt()).coerceIn(1240, 2480)
-        val pfd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
-        pfd.use { fd ->
-            val renderer = PdfRenderer(fd)
-            renderer.use { r ->
-                for (i in 0 until r.pageCount) {
-                    val page = r.openPage(i)
-                    page.use { p ->
-                        val scale = targetWidth.toFloat() / p.width.toFloat().coerceAtLeast(1f)
-                        val targetHeight = (p.height * scale).toInt().coerceAtLeast(100)
-                        val bmp = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
-                        val canvas = Canvas(bmp)
-                        canvas.drawColor(Color.WHITE)
-                        p.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
-                        val baos = ByteArrayOutputStream()
-                        bmp.compress(Bitmap.CompressFormat.PNG, 100, baos)
-                        bmp.recycle()
-                        result.add(Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP))
+    private fun renderPdfToBase64PngPages(pdfFile: File, requestedDpi: Int = 600): Pair<List<String>, Int> {
+        // Attempt requested DPI (up to 600 DPI = 4960x7016 px); safely fall back only if a low-RAM phone hits OOM
+        val dpiCandidates = when {
+            requestedDpi >= 600 -> listOf(600, 450, 300)
+            requestedDpi >= 300 -> listOf(requestedDpi, 200)
+            else -> listOf(requestedDpi.coerceAtLeast(150))
+        }
+        var lastOom: OutOfMemoryError? = null
+        for (dpi in dpiCandidates) {
+            try {
+                val result = mutableListOf<String>()
+                // A4 width = 8.27 inches -> 200 DPI = 1654px, 300 DPI = 2480px, 600 DPI = 4960px
+                val targetWidth = ((8.27f * dpi.coerceIn(150, 600)).toInt()).coerceIn(1240, 4960)
+                val pfd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                pfd.use { fd ->
+                    val renderer = PdfRenderer(fd)
+                    renderer.use { r ->
+                        for (i in 0 until r.pageCount) {
+                            val page = r.openPage(i)
+                            page.use { p ->
+                                val scale = targetWidth.toFloat() / p.width.toFloat().coerceAtLeast(1f)
+                                val targetHeight = (p.height * scale).toInt().coerceAtLeast(100)
+                                val bmp = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
+                                try {
+                                    val canvas = Canvas(bmp)
+                                    canvas.drawColor(Color.WHITE)
+                                    p.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                                    val baos = ByteArrayOutputStream()
+                                    bmp.compress(Bitmap.CompressFormat.PNG, 100, baos)
+                                    result.add(Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP))
+                                } finally {
+                                    bmp.recycle()
+                                }
+                            }
+                        }
                     }
                 }
+                return result to dpi
+            } catch (oom: OutOfMemoryError) {
+                lastOom = oom
+                System.gc()
             }
         }
-        return result
+        throw lastOom ?: OutOfMemoryError("تعذر تخصيص الذاكرة لتحضير صفحات الطباعة")
     }
 
     private fun normalizeHost(host: String): String {
