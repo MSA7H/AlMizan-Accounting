@@ -64,9 +64,14 @@ object PdfExporter {
         documentTitle: String,
         subtitle: String
     ): Float {
+        val qrBmp = if (settings.showQrOnInvoices && settings.qrChannelUrl.isNotBlank()) {
+            QrCodeGenerator.generateQrBitmap(settings.qrChannelUrl, 160)
+        } else null
+
+        val bannerH = if (qrBmp != null) 106f else 92f
         // Top Emerald Banner
-        canvas.drawRect(0f, 0f, PAGE_WIDTH.toFloat(), 92f, fillPaint(primaryColor))
-        canvas.drawRect(0f, 92f, PAGE_WIDTH.toFloat(), 96f, fillPaint(accentColor))
+        canvas.drawRect(0f, 0f, PAGE_WIDTH.toFloat(), bannerH, fillPaint(primaryColor))
+        canvas.drawRect(0f, bannerH, PAGE_WIDTH.toFloat(), bannerH + 4f, fillPaint(accentColor))
 
         // Company Info (Right side - RTL)
         canvas.drawText(settings.companyName, PAGE_WIDTH - MARGIN, 34f, rightPaint(17f, Color.WHITE, true))
@@ -74,12 +79,37 @@ object PdfExporter {
         val contactLine = listOf(settings.address, settings.phone).filter { it.isNotBlank() }.joinToString(" | ")
         canvas.drawText(contactLine, PAGE_WIDTH - MARGIN, 74f, rightPaint(9.5f, Color.parseColor("#E2E8F0")))
 
-        // Document Title (Left side)
-        canvas.drawText(documentTitle, MARGIN, 38f, leftPaint(15f, Color.parseColor("#FDE68A"), true))
-        canvas.drawText(subtitle, MARGIN, 58f, leftPaint(9.5f, Color.WHITE))
-        canvas.drawText("تاريخ الطباعة: ${Formatters.formatDate(System.currentTimeMillis())}", MARGIN, 76f, leftPaint(8.5f, Color.parseColor("#CBD5E1")))
+        val titleX = if (qrBmp != null) MARGIN + 84f else MARGIN
+        if (qrBmp != null) {
+            // Crisp White QR Card at Top-Left of Header Banner
+            val boxLeft = MARGIN
+            val boxTop = 10f
+            val boxSize = 72f
+            canvas.drawRoundRect(
+                android.graphics.RectF(boxLeft, boxTop, boxLeft + boxSize, boxTop + boxSize),
+                6f,
+                6f,
+                fillPaint(Color.WHITE)
+            )
+            val dst = android.graphics.RectF(boxLeft + 4f, boxTop + 4f, boxLeft + boxSize - 4f, boxTop + boxSize - 4f)
+            canvas.drawBitmap(qrBmp, null, dst, null)
+            val lblPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = 7.8f
+                color = Color.parseColor("#FDE68A")
+                textAlign = Paint.Align.CENTER
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val qrLabel = settings.qrChannelLabel.ifBlank { "قناة التلغرام" }.take(16)
+            canvas.drawText(qrLabel, boxLeft + boxSize / 2f, boxTop + boxSize + 13f, lblPaint)
+            qrBmp.recycle()
+        }
 
-        return 118f
+        // Document Title (Left side beside QR)
+        canvas.drawText(documentTitle, titleX, 38f, leftPaint(14.5f, Color.parseColor("#FDE68A"), true))
+        canvas.drawText(subtitle, titleX, 58f, leftPaint(9.5f, Color.WHITE))
+        canvas.drawText("تاريخ الطباعة: ${Formatters.formatDate(System.currentTimeMillis())}", titleX, 76f, leftPaint(8.5f, Color.parseColor("#CBD5E1")))
+
+        return bannerH + 22f
     }
 
     private fun drawFooter(canvas: Canvas, settings: CompanySettingsEntity, pageNum: Int) {
@@ -100,11 +130,16 @@ object PdfExporter {
         var page = doc.startPage(PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNum).create())
         var canvas = page.canvas
 
+        val typeSubtitle = if (invoice.type == InvoiceType.SALE) {
+            "رقم الفاتورة: ${invoice.invoiceNumber} (${PriceTier.labelAr(invoice.priceTier)})"
+        } else {
+            "رقم الفاتورة: ${invoice.invoiceNumber}"
+        }
         var y = drawHeader(
             canvas,
             settings,
             InvoiceType.labelAr(invoice.type),
-            "رقم الفاتورة: ${invoice.invoiceNumber}"
+            typeSubtitle
         )
 
         // Invoice Info Box
@@ -113,7 +148,7 @@ object PdfExporter {
 
         val rightX = PAGE_WIDTH - MARGIN - 12f
         val leftX = MARGIN + 12f
-        val partyLabel = if (invoice.type == InvoiceType.SALE) "العميل" else "المورد"
+        val partyLabel = if (invoice.type == InvoiceType.SALE) "العميل" else "المورد / المستورد"
         canvas.drawText("$partyLabel: ${invoice.contactName}", rightX, y + 22f, rightPaint(11f, textDark, true))
         canvas.drawText("تاريخ الفاتورة: ${Formatters.formatDate(invoice.dateMillis)}", rightX, y + 42f, rightPaint(10f, textMuted))
         if (invoice.dueDateMillis != null) {

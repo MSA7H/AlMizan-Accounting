@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.almizan.accounting.data.local.entity.ContactType
 import com.almizan.accounting.data.local.entity.InvoiceType
 import com.almizan.accounting.data.local.entity.UserRole
 import com.almizan.accounting.ui.screens.*
@@ -50,7 +51,7 @@ class MainActivity : ComponentActivity() {
 
 private enum class MainTab(val label: String, val icon: ImageVector) {
     DASHBOARD("الرئيسية", Icons.Default.Dashboard),
-    INVOICES("الفواتير", Icons.AutoMirrored.Filled.ReceiptLong),
+    INVOICES("المبيعات", Icons.AutoMirrored.Filled.ReceiptLong),
     INVENTORY("المخزون", Icons.Default.Inventory),
     ACCOUNTING("الحسابات", Icons.Default.AccountBalance),
     MORE("المزيد", Icons.Default.MoreHoriz)
@@ -91,6 +92,7 @@ private fun AlMizanRoot(
 
     var currentTab by remember { mutableStateOf(MainTab.DASHBOARD) }
     var subScreen by remember { mutableStateOf(SubScreen.NONE) }
+    var contactsInitialTab by remember { mutableStateOf(0) }
     var pendingInvoiceCreateType by remember { mutableStateOf<String?>(null) }
     var accountingInitialTab by remember { mutableStateOf(0) }
 
@@ -126,6 +128,7 @@ private fun AlMizanRoot(
                 SubScreen.CONTACTS -> ContactsScreen(
                     state = state,
                     viewModel = viewModel,
+                    initialTab = contactsInitialTab,
                     onBack = { subScreen = SubScreen.NONE }
                 )
                 SubScreen.INSTALLMENTS -> InstallmentsScreen(
@@ -171,7 +174,15 @@ private fun AlMizanRoot(
                                 viewModel.emitMessage("صلاحية الكاشير لا تسمح بفتح التقارير المالية")
                             }
                         },
-                        onOpenContacts = { subScreen = SubScreen.CONTACTS },
+                        onOpenContacts = {
+                            contactsInitialTab = 0
+                            subScreen = SubScreen.CONTACTS
+                        },
+                        onOpenImporters = {
+                            contactsInitialTab = 1
+                            subScreen = SubScreen.CONTACTS
+                        },
+                        onOpenSettings = { subScreen = SubScreen.SETTINGS },
                         onLoadDemoData = { viewModel.loadDemoData() },
                         onLockApp = { viewModel.lockApp() }
                     )
@@ -192,7 +203,14 @@ private fun AlMizanRoot(
                     )
                     MainTab.MORE -> MoreHubScreen(
                         state = state,
-                        onOpenContacts = { subScreen = SubScreen.CONTACTS },
+                        onOpenImporters = {
+                            contactsInitialTab = 1
+                            subScreen = SubScreen.CONTACTS
+                        },
+                        onOpenContacts = {
+                            contactsInitialTab = 0
+                            subScreen = SubScreen.CONTACTS
+                        },
                         onOpenInstallments = { subScreen = SubScreen.INSTALLMENTS },
                         onOpenReports = {
                             if (UserRole.canAccessReports(state.activeUser?.role ?: UserRole.ADMIN)) {
@@ -218,6 +236,7 @@ private fun AlMizanRoot(
 @Composable
 private fun MoreHubScreen(
     state: AppUiState,
+    onOpenImporters: () -> Unit,
     onOpenContacts: () -> Unit,
     onOpenInstallments: () -> Unit,
     onOpenReports: () -> Unit,
@@ -226,6 +245,8 @@ private fun MoreHubScreen(
     onLockApp: () -> Unit
 ) {
     val role = state.activeUser?.role ?: UserRole.ADMIN
+    val importersCount = state.contacts.count { it.type == ContactType.IMPORTER }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -247,9 +268,18 @@ private fun MoreHubScreen(
         ) {
             item {
                 MoreMenuTile(
+                    icon = Icons.Default.LocalShipping,
+                    title = "المستوردين (مصادر البضاعة)",
+                    subtitle = "$importersCount مستورد مسجل • عرض أسعار الاستيراد والبضائع وكشف الحساب",
+                    color = Color(0xFF0284C7),
+                    onClick = onOpenImporters
+                )
+            }
+            item {
+                MoreMenuTile(
                     icon = Icons.Default.People,
                     title = "العملاء والموردين",
-                    subtitle = "${state.contacts.size} جهة مسجلة • كشوفات حساب PDF و CSV",
+                    subtitle = "${state.contacts.size} جهة مسجلة • كشوفات حساب PDF و CSV وطباعة A4",
                     color = InfoBlue,
                     onClick = onOpenContacts
                 )
@@ -288,8 +318,8 @@ private fun MoreHubScreen(
             item {
                 MoreMenuTile(
                     icon = Icons.Default.Settings,
-                    title = "الإعدادات، العملات، الصلاحيات والنسخ الاحتياطي",
-                    subtitle = "بيانات الشركة، سعر الصرف، قفل PIN، المستخدمين، ونسخ JSON",
+                    title = "الإعدادات، QR التلغرام، وجسر ويندوز 7",
+                    subtitle = "بيانات الشركة، رابط QR التلغرام، جسر A4/TSPL، العملات، الصلاحيات، والنسخ الاحتياطي",
                     color = GoldAccent,
                     onClick = onOpenSettings
                 )
@@ -311,8 +341,8 @@ private fun MoreHubScreen(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
                 ) {
                     Column(modifier = Modifier.fillMaxWidth().padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("نظام الميزان للمحاسبة المتكامل v1.1", fontWeight = FontWeight.Bold, color = EmeraldPrimary)
-                        Text("قيد مزدوج • عملتين • مخزون • أقساط • جسر طباعة ويندوز 7 (A4 + TSPL)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("نظام الميزان للمحاسبة المتكامل v1.2", fontWeight = FontWeight.Bold, color = EmeraldPrimary)
+                        Text("قيد مزدوج • مستوردين • جملة ومفرد • باركود كاميرا • QR تلغرام • جسر ويندوز 7", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }

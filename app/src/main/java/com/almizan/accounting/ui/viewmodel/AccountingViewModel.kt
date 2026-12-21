@@ -308,12 +308,13 @@ class AccountingViewModel(private val repo: AccountingRepository) : ViewModel() 
     }
 
     // --- Contacts ---
-    fun saveContact(contact: ContactEntity, onSuccess: () -> Unit = {}) {
+    fun saveContact(contact: ContactEntity, onSuccess: (ContactEntity) -> Unit = {}) {
         viewModelScope.launch {
             repo.saveContact(contact)
-                .onSuccess {
-                    emitMessage("تم حفظ بيانات ${contact.name}")
-                    onSuccess()
+                .onSuccess { id ->
+                    val saved = if (contact.id == 0L) contact.copy(id = id) else contact
+                    emitMessage("تم حفظ بيانات ${saved.name}")
+                    onSuccess(saved)
                 }
                 .onFailure { emitMessage(it.message ?: "تعذر حفظ الجهة") }
         }
@@ -328,12 +329,13 @@ class AccountingViewModel(private val repo: AccountingRepository) : ViewModel() 
     }
 
     // --- Products ---
-    fun saveProduct(product: ProductEntity, onSuccess: () -> Unit = {}) {
+    fun saveProduct(product: ProductEntity, onSuccess: (ProductEntity) -> Unit = {}) {
         viewModelScope.launch {
             repo.saveProduct(product)
-                .onSuccess {
-                    emitMessage("تم حفظ الصنف: ${product.name}")
-                    onSuccess()
+                .onSuccess { id ->
+                    val saved = if (product.id == 0L) product.copy(id = id) else product
+                    emitMessage("تم حفظ الصنف: ${saved.name}")
+                    onSuccess(saved)
                 }
                 .onFailure { emitMessage(it.message ?: "تعذر حفظ الصنف") }
         }
@@ -367,6 +369,7 @@ class AccountingViewModel(private val repo: AccountingRepository) : ViewModel() 
         notes: String,
         installmentCount: Int,
         installmentIntervalDays: Int,
+        priceTier: String = PriceTier.RETAIL,
         onSuccess: (Long) -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -386,7 +389,8 @@ class AccountingViewModel(private val repo: AccountingRepository) : ViewModel() 
                 notes = notes,
                 installmentCount = installmentCount,
                 installmentIntervalDays = installmentIntervalDays,
-                createdBy = currentActorName()
+                createdBy = currentActorName(),
+                priceTier = priceTier
             ).onSuccess { id ->
                 emitMessage("تم ترحيل ${InvoiceType.labelAr(type)} وتحديث القيود والمخزون ✓")
                 onSuccess(id)

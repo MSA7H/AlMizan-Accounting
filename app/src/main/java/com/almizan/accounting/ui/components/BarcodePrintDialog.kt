@@ -50,20 +50,22 @@ fun BarcodePrintDialog(
     var copiesText by remember { mutableStateOf(initialCopies.coerceAtLeast(1).toString()) }
     var showCompany by remember { mutableStateOf(true) }
     var showPrice by remember { mutableStateOf(true) }
+    var useWholesalePrice by remember { mutableStateOf(false) }
     var useSecondaryCurrency by remember { mutableStateOf(false) }
     var isPrinting by remember { mutableStateOf(false) }
 
-    val displayPrice = remember(product.salePrice, useSecondaryCurrency, settings) {
+    val selectedBasePrice = if (useWholesalePrice && product.wholesalePrice > 0.0) product.wholesalePrice else product.salePrice
+    val displayPrice = remember(selectedBasePrice, useSecondaryCurrency, settings) {
         if (useSecondaryCurrency) {
             val secAmt = AccountingCalculator.fromBaseCurrency(
-                product.salePrice,
+                selectedBasePrice,
                 settings.secondaryCurrency,
                 settings.baseCurrency,
                 settings.exchangeRate
             )
             Formatters.formatMoney(secAmt, settings.secondaryCurrency)
         } else {
-            Formatters.formatMoney(product.salePrice, settings.baseCurrency)
+            Formatters.formatMoney(selectedBasePrice, settings.baseCurrency)
         }
     }
 
@@ -169,6 +171,12 @@ fun BarcodePrintDialog(
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("إظهار السعر", style = MaterialTheme.typography.bodySmall)
                     Switch(checked = showPrice, onCheckedChange = { showPrice = it })
+                }
+                if (showPrice && product.wholesalePrice > 0.0) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = !useWholesalePrice, onClick = { useWholesalePrice = false }, label = { Text("سعر المفرد") })
+                        FilterChip(selected = useWholesalePrice, onClick = { useWholesalePrice = true }, label = { Text("سعر الجملة") })
+                    }
                 }
 
                 if (settings.bridgeHost.isBlank()) {

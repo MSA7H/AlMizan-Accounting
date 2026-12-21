@@ -465,7 +465,7 @@ private fun CreateVoucherDialog(
     val matchingContacts = remember(state.contacts, type) {
         when (type) {
             VoucherType.RECEIPT -> state.contacts.filter { it.type == ContactType.CUSTOMER }
-            VoucherType.PAYMENT -> state.contacts.filter { it.type == ContactType.SUPPLIER }
+            VoucherType.PAYMENT -> state.contacts.filter { ContactType.isVendor(it.type) }
             else -> emptyList()
         }
     }

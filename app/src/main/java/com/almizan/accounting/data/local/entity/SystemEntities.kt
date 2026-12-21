@@ -46,7 +46,11 @@ data class CompanySettingsEntity(
     val labelWidthMm: Int = 50,
     val labelHeightMm: Int = 30,
     val labelGapMm: Int = 2,
-    val labelDensity: Int = 10
+    val labelDensity: Int = 10,
+    // Telegram / Social Channel QR displayed at top of app & A4 invoices
+    val qrChannelLabel: String = "قناة التلغرام",
+    val qrChannelUrl: String = "",
+    val showQrOnInvoices: Boolean = true
 )
 
 @Entity(

@@ -267,7 +267,8 @@ class AccountingRepository(private val db: AppDatabase) {
         notes: String,
         installmentCount: Int = 0,
         installmentIntervalDays: Int = 30,
-        createdBy: String = "المدير"
+        createdBy: String = "المدير",
+        priceTier: String = PriceTier.RETAIL
     ): Result<Long> = runCatching {
         require(items.isNotEmpty()) { "أضف منتجاً واحداً على الأقل للفاتورة" }
         db.withTransaction {
@@ -367,7 +368,8 @@ class AccountingRepository(private val db: AppDatabase) {
                     status = calc.status,
                     paymentAccountId = paymentAccountId,
                     notes = notes.trim(),
-                    createdBy = createdBy
+                    createdBy = createdBy,
+                    priceTier = priceTier
                 )
             )
 
@@ -849,19 +851,26 @@ class AccountingRepository(private val db: AppDatabase) {
             )
         ).getOrThrow()
 
-        // 2. Contacts (Customers & Suppliers)
+        // 2. Contacts (Customers, Suppliers & Importers)
         val cust1 = saveContact(ContactEntity(name = "شركة النور التجارية", type = ContactType.CUSTOMER, phone = "07701234567", address = "بغداد - الكرادة", creditLimit = 10_000_000.0)).getOrThrow()
         val cust2 = saveContact(ContactEntity(name = "مكتب الرشيد للإلكترونيات", type = ContactType.CUSTOMER, phone = "07809876543", address = "بغداد - شارع الصناعة", creditLimit = 8_000_000.0)).getOrThrow()
         val cust3 = saveContact(ContactEntity(name = "مجمع البصرة الحديث", type = ContactType.CUSTOMER, phone = "07714455667", address = "البصرة - العشار", creditLimit = 15_000_000.0)).getOrThrow()
-        val sup1 = saveContact(ContactEntity(name = "شركة الرافدين للاستيراد", type = ContactType.SUPPLIER, phone = "07705551122", address = "بغداد - جميلة")).getOrThrow()
+        val sup1 = saveContact(ContactEntity(name = "شركة الرافدين للاستيراد", type = ContactType.IMPORTER, phone = "07705551122", address = "بغداد - جميلة / دبي")).getOrThrow()
+        val imp2 = saveContact(ContactEntity(name = "مؤسسة الخليج للاستيراد المباشر", type = ContactType.IMPORTER, phone = "07719998877", address = "الصين - غوانزو / البصرة")).getOrThrow()
         val sup2 = saveContact(ContactEntity(name = "مجموعة دجلة للتجهيزات", type = ContactType.SUPPLIER, phone = "07902223344", address = "أربيل - شارع 100")).getOrThrow()
 
-        // 3. Products (starts at 0 stock, then purchased via Purchase Invoices so accounting ledger matches 100%)
-        val p1 = productDao.insert(ProductEntity(sku = "LAP-101", name = "لابتوب Dell Latitude 15", category = "حواسيب", unit = "جهاز", purchasePrice = 750_000.0, salePrice = 950_000.0, stockQuantity = 0.0, minStockLevel = 4.0))
-        val p2 = productDao.insert(ProductEntity(sku = "PRT-202", name = "طابعة ليزرية HP Pro", category = "طابعات", unit = "قطعة", purchasePrice = 240_000.0, salePrice = 325_000.0, stockQuantity = 0.0, minStockLevel = 5.0))
-        val p3 = productDao.insert(ProductEntity(sku = "MON-303", name = "شاشة Samsung 27 بوصة", category = "شاشات", unit = "قطعة", purchasePrice = 210_000.0, salePrice = 285_000.0, stockQuantity = 0.0, minStockLevel = 5.0))
-        val p4 = productDao.insert(ProductEntity(sku = "UPS-404", name = "جهاز UPS حماية 1500VA", category = "طاقة", unit = "قطعة", purchasePrice = 95_000.0, salePrice = 135_000.0, stockQuantity = 0.0, minStockLevel = 8.0))
-        val p5 = productDao.insert(ProductEntity(sku = "ACC-505", name = "لوحة مفاتيح وماوس لاسلكي", category = "ملحقات", unit = "طقم", purchasePrice = 28_000.0, salePrice = 45_000.0, stockQuantity = 0.0, minStockLevel = 10.0))
+        // Ensure demo Telegram QR is visible if blank
+        val currentSettings = getSettings()
+        if (currentSettings.qrChannelUrl.isBlank()) {
+            settingsDao.upsert(currentSettings.copy(qrChannelLabel = "قناة التلغرام", qrChannelUrl = "https://t.me/AlMizanStore", showQrOnInvoices = true))
+        }
+
+        // 3. Products with Importer, Cost (السعر علينا), Wholesale (جملة), and Retail (مفرد)
+        val p1 = productDao.insert(ProductEntity(sku = "ALM-000101", name = "لابتوب Dell Latitude 15", category = "حواسيب", unit = "جهاز", purchasePrice = 750_000.0, wholesalePrice = 860_000.0, salePrice = 950_000.0, importerId = sup1, importerName = "شركة الرافدين للاستيراد", importCostUsd = 500.0, stockQuantity = 0.0, minStockLevel = 4.0))
+        val p2 = productDao.insert(ProductEntity(sku = "ALM-000102", name = "طابعة ليزرية HP Pro", category = "طابعات", unit = "قطعة", purchasePrice = 240_000.0, wholesalePrice = 290_000.0, salePrice = 325_000.0, importerId = sup1, importerName = "شركة الرافدين للاستيراد", importCostUsd = 160.0, stockQuantity = 0.0, minStockLevel = 5.0))
+        val p3 = productDao.insert(ProductEntity(sku = "ALM-000103", name = "شاشة Samsung 27 بوصة", category = "شاشات", unit = "قطعة", purchasePrice = 210_000.0, wholesalePrice = 250_000.0, salePrice = 285_000.0, importerId = imp2, importerName = "مؤسسة الخليج للاستيراد المباشر", importCostUsd = 140.0, stockQuantity = 0.0, minStockLevel = 5.0))
+        val p4 = productDao.insert(ProductEntity(sku = "ALM-000104", name = "جهاز UPS حماية 1500VA", category = "طاقة", unit = "قطعة", purchasePrice = 95_000.0, wholesalePrice = 115_000.0, salePrice = 135_000.0, importerId = sup2, importerName = "مجموعة دجلة للتجهيزات", importCostUsd = 63.33, stockQuantity = 0.0, minStockLevel = 8.0))
+        val p5 = productDao.insert(ProductEntity(sku = "ALM-000105", name = "لوحة مفاتيح وماوس لاسلكي", category = "ملحقات", unit = "طقم", purchasePrice = 28_000.0, wholesalePrice = 36_000.0, salePrice = 45_000.0, importerId = imp2, importerName = "مؤسسة الخليج للاستيراد المباشر", importCostUsd = 18.67, stockQuantity = 0.0, minStockLevel = 10.0))
 
         // 4. Purchase Invoices
         createInvoice(

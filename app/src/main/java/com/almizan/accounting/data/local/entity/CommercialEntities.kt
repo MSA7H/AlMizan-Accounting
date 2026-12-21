@@ -8,11 +8,25 @@ import androidx.room.PrimaryKey
 object ContactType {
     const val CUSTOMER = "CUSTOMER"
     const val SUPPLIER = "SUPPLIER"
+    const val IMPORTER = "IMPORTER" // المستوردين
+
+    fun isVendor(type: String): Boolean = type == SUPPLIER || type == IMPORTER
 
     fun labelAr(type: String): String = when (type) {
         CUSTOMER -> "عميل"
         SUPPLIER -> "مورد"
+        IMPORTER -> "مستورد"
         else -> type
+    }
+}
+
+object PriceTier {
+    const val RETAIL = "RETAIL"
+    const val WHOLESALE = "WHOLESALE"
+
+    fun labelAr(tier: String): String = when (tier) {
+        WHOLESALE -> "جملة"
+        else -> "مفرد"
     }
 }
 
@@ -44,7 +58,7 @@ object InvoiceStatus {
 
 object VoucherType {
     const val RECEIPT = "RECEIPT"   // سند قبض من عميل أو إيراد
-    const val PAYMENT = "PAYMENT"   // سند صرف لمورد
+    const val PAYMENT = "PAYMENT"   // سند صرف لمورد أو مستورد
     const val EXPENSE = "EXPENSE"   // سند مصروف
     const val TRANSFER = "TRANSFER" // تحويل بين الصناديق/البنك
 
@@ -86,13 +100,13 @@ object StockMovementType {
 data class ContactEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
-    val type: String, // CUSTOMER or SUPPLIER
+    val type: String, // CUSTOMER, SUPPLIER, or IMPORTER
     val phone: String = "",
     val address: String = "",
     val email: String = "",
     val notes: String = "",
     val creditLimit: Double = 0.0,
-    val balanceBase: Double = 0.0, // Positive: customer owes us / we owe supplier
+    val balanceBase: Double = 0.0, // Positive: customer owes us / we owe supplier or importer
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -106,8 +120,12 @@ data class ProductEntity(
     val name: String,
     val category: String = "عام",
     val unit: String = "قطعة",
-    val purchasePrice: Double = 0.0, // Base currency
-    val salePrice: Double = 0.0,     // Base currency
+    val purchasePrice: Double = 0.0,  // السعر علينا (base currency)
+    val wholesalePrice: Double = 0.0, // سعر البيع بالجملة (base currency)
+    val salePrice: Double = 0.0,      // سعر البيع بالمفرد (base currency)
+    val importerId: Long? = null,     // المستورد / المورد الأساسي
+    val importerName: String = "",
+    val importCostUsd: Double = 0.0,  // سعر الاستيراد المرجعي بالدولار (اختياري)
     val stockQuantity: Double = 0.0,
     val minStockLevel: Double = 5.0,
     val isActive: Boolean = true,
@@ -142,7 +160,8 @@ data class InvoiceEntity(
     val paymentAccountId: Long? = null,
     val notes: String = "",
     val journalEntryId: Long? = null,
-    val createdBy: String = "المدير"
+    val createdBy: String = "المدير",
+    val priceTier: String = PriceTier.RETAIL
 )
 
 @Entity(

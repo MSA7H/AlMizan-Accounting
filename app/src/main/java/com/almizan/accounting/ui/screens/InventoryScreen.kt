@@ -18,6 +18,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.almizan.accounting.data.local.entity.ProductEntity
 import com.almizan.accounting.data.local.entity.StockMovementType
+import com.almizan.accounting.ui.components.BarcodePrintDialog
+import com.almizan.accounting.ui.components.BarcodeScannerDialog
 import com.almizan.accounting.ui.components.EmptyStateCard
 import com.almizan.accounting.ui.components.StatusBadge
 import com.almizan.accounting.ui.theme.*
@@ -34,10 +36,24 @@ fun InventoryScreen(
     var selectedTab by remember { mutableStateOf(0) } // 0 = Products, 1 = Stock Movements
     var search by remember { mutableStateOf("") }
     var lowStockOnly by remember { mutableStateOf(false) }
-    var editingProduct by remember { mutableStateOf<ProductEntity?>(null) }
-    var showAddProduct by remember { mutableStateOf(false) }
+    var editorMode by remember { mutableStateOf<Pair<Boolean, ProductEntity?>>(false to null) } // (isOpen, existing)
     var adjustingProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var barcodeProduct by remember { mutableStateOf<ProductEntity?>(null) }
+    var showSearchScanner by remember { mutableStateOf(false) }
+
+    if (editorMode.first) {
+        SmartProductEditorScreen(
+            existing = editorMode.second,
+            state = state,
+            viewModel = viewModel,
+            onBack = { editorMode = false to null },
+            onSavedAndPrintBarcode = { saved ->
+                editorMode = false to null
+                barcodeProduct = saved
+            }
+        )
+        return
+    }
 
     val baseCur = state.settings.baseCurrency
     val totalCostVal = remember(state.products) { state.products.sumOf { it.stockQuantity * it.purchasePrice } }
@@ -46,7 +62,11 @@ fun InventoryScreen(
     val filteredProducts = remember(state.products, search, lowStockOnly) {
         state.products.filter { p ->
             val lowOk = !lowStockOnly || p.stockQuantity <= p.minStockLevel
-            val qOk = search.isBlank() || p.name.contains(search, true) || p.sku.contains(search, true) || p.category.contains(search, true)
+            val qOk = search.isBlank() ||
+                p.name.contains(search, true) ||
+                p.sku.contains(search, true) ||
+                p.category.contains(search, true) ||
+                p.importerName.contains(search, true)
             lowOk && qOk
         }
     }
@@ -54,21 +74,27 @@ fun InventoryScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("المخزون والأصناف", fontWeight = FontWeight.Bold) },
+                title = { Text("المخزون والمنتجات", fontWeight = FontWeight.Bold) },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = EmeraldDeep,
-                    titleContentColor = Color.White
-                )
+                    titleContentColor = Color.White,
+                    actionIconContentColor = Color.White
+                ),
+                actions = {
+                    IconButton(onClick = { showSearchScanner = true }) {
+                        Icon(Icons.Default.QrCodeScanner, contentDescription = "بحث بالباركود")
+                    }
+                }
             )
         },
         floatingActionButton = {
             if (selectedTab == 0) {
                 ExtendedFloatingActionButton(
-                    onClick = { showAddProduct = true },
+                    onClick = { editorMode = true to null },
                     containerColor = EmeraldDeep,
                     contentColor = Color.White,
                     icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                    text = { Text("صنف جديد") }
+                    text = { Text("إضافة منتج ذكي") }
                 )
             }
         }
@@ -93,7 +119,7 @@ fun InventoryScreen(
                     modifier = Modifier.weight(1f)
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
-                        Text("قيمة المخزون بالتكلفة", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("رأس مال المخزون (علينا)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(Formatters.formatMoney(totalCostVal, baseCur), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = EmeraldPrimary)
                     }
                 }
@@ -104,14 +130,14 @@ fun InventoryScreen(
                     modifier = Modifier.weight(1f)
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
-                        Text("القيمة البيعية المتوقعة", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("القيمة البيعية (مفرد)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(Formatters.formatMoney(totalRetailVal, baseCur), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = ProfitGreen)
                     }
                 }
             }
 
             TabRow(selectedTabIndex = selectedTab) {
-                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("قائمة الأصناف (${state.products.size})") })
+                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("المنتجات (${state.products.size})") })
                 Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("حركة المخزون (${state.stockMovements.size})") })
             }
 
@@ -126,10 +152,21 @@ fun InventoryScreen(
                     OutlinedTextField(
                         value = search,
                         onValueChange = { search = it },
-                        placeholder = { Text("بحث بالاسم أو الكود...") },
+                        placeholder = { Text("بحث بالاسم، الباركود، المستورد...") },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (search.isNotBlank()) {
+                                IconButton(onClick = { search = "" }) {
+                                    Icon(Icons.Default.Close, contentDescription = "مسح")
+                                }
+                            } else {
+                                IconButton(onClick = { showSearchScanner = true }) {
+                                    Icon(Icons.Default.QrCodeScanner, contentDescription = "مسح باركود", tint = EmeraldPrimary)
+                                }
+                            }
+                        },
                         singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.weight(1f)
                     )
                     FilterChip(
@@ -149,16 +186,16 @@ fun InventoryScreen(
                             EmptyStateCard(
                                 icon = Icons.Default.Inventory,
                                 title = "لا توجد أصناف مطابقة",
-                                subtitle = "أضف أصنافك ومنتجاتك مع سعر الشراء وسعر البيع والحد الأدنى للتنبيه.",
-                                actionLabel = "إضافة صنف",
-                                onAction = { showAddProduct = true }
+                                subtitle = "أضف أصنافك مع باركود تسلسلي، اسم المستورد، والسعر علينا والجملة والمفرد.",
+                                actionLabel = "إضافة منتج ذكي",
+                                onAction = { editorMode = true to null }
                             )
                         }
                     }
                     items(filteredProducts, key = { it.id }) { prod ->
                         val isLow = prod.stockQuantity <= prod.minStockLevel
                         Card(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(16.dp),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                             elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
                         ) {
@@ -175,40 +212,64 @@ fun InventoryScreen(
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
+                                        if (prod.importerName.isNotBlank()) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                modifier = Modifier.padding(top = 3.dp)
+                                            ) {
+                                                Icon(Icons.Default.LocalShipping, contentDescription = null, tint = InfoBlue, modifier = Modifier.size(14.dp))
+                                                Text(
+                                                    "المستورد: ${prod.importerName}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = InfoBlue,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                        }
                                     }
                                     StatusBadge(
                                         text = "${Formatters.formatNumber(prod.stockQuantity)} ${prod.unit}",
                                         color = if (isLow) LossRed else ProfitGreen
                                     )
                                 }
-                                Spacer(Modifier.height(8.dp))
+
+                                Spacer(Modifier.height(10.dp))
+
+                                // 3-Tier Price Strip (علينا / جملة / مفرد)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    PriceMiniPill("علينا", Formatters.formatCompactMoney(prod.purchasePrice, baseCur), MaterialTheme.colorScheme.onSurfaceVariant, Modifier.weight(1f))
+                                    PriceMiniPill("جملة", Formatters.formatCompactMoney(if (prod.wholesalePrice > 0) prod.wholesalePrice else prod.salePrice, baseCur), InfoBlue, Modifier.weight(1f))
+                                    PriceMiniPill("مفرد", Formatters.formatCompactMoney(prod.salePrice, baseCur), ProfitGreen, Modifier.weight(1f))
+                                }
+
+                                Spacer(Modifier.height(6.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Column {
-                                        Text("التكلفة: ${Formatters.formatMoney(prod.purchasePrice, baseCur)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Text("البيع: ${Formatters.formatMoney(prod.salePrice, baseCur)}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = EmeraldPrimary)
+                                    TextButton(onClick = { barcodeProduct = prod }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                        Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp), tint = EmeraldPrimary)
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("باركود TSPL", color = EmeraldPrimary)
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        IconButton(onClick = { barcodeProduct = prod }) {
-                                            Icon(Icons.Default.QrCode2, contentDescription = "ملصق باركود TSPL", tint = EmeraldPrimary)
-                                        }
-                                        TextButton(onClick = { adjustingProduct = prod }, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                                            Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(3.dp))
-                                            Text("جرد")
-                                        }
-                                        IconButton(onClick = { editingProduct = prod }) {
-                                            Icon(Icons.Default.Edit, contentDescription = "تعديل", tint = InfoBlue)
-                                        }
+                                    TextButton(onClick = { adjustingProduct = prod }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                        Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(3.dp))
+                                        Text("جرد")
+                                    }
+                                    IconButton(onClick = { editorMode = true to prod }) {
+                                        Icon(Icons.Default.Edit, contentDescription = "تعديل", tint = InfoBlue)
                                     }
                                 }
                             }
                         }
                     }
-                    item { Spacer(Modifier.height(72.dp)) }
+                    item { Spacer(Modifier.height(76.dp)) }
                 }
             } else {
                 LazyColumn(
@@ -260,30 +321,22 @@ fun InventoryScreen(
         }
     }
 
+    if (showSearchScanner) {
+        BarcodeScannerDialog(
+            title = "إيجاد منتج بالباركود",
+            continuousMode = false,
+            onBarcodeScanned = { scanned -> search = scanned },
+            onDismiss = { showSearchScanner = false }
+        )
+    }
+
     barcodeProduct?.let { prod ->
-        com.almizan.accounting.ui.components.BarcodePrintDialog(
+        BarcodePrintDialog(
             product = prod,
             settings = state.settings,
             initialCopies = 1,
             onDismiss = { barcodeProduct = null },
             onMessage = { viewModel.emitMessage(it) }
-        )
-    }
-
-    if (showAddProduct || editingProduct != null) {
-        ProductEditorDialog(
-            existing = editingProduct,
-            baseCurrency = baseCur,
-            onDismiss = {
-                showAddProduct = false
-                editingProduct = null
-            },
-            onSave = { prod ->
-                viewModel.saveProduct(prod) {
-                    showAddProduct = false
-                    editingProduct = null
-                }
-            }
         )
     }
 
@@ -332,67 +385,15 @@ fun InventoryScreen(
 }
 
 @Composable
-private fun ProductEditorDialog(
-    existing: ProductEntity?,
-    baseCurrency: String,
-    onDismiss: () -> Unit,
-    onSave: (ProductEntity) -> Unit
-) {
-    var name by remember { mutableStateOf(existing?.name ?: "") }
-    var sku by remember { mutableStateOf(existing?.sku ?: "") }
-    var category by remember { mutableStateOf(existing?.category ?: "عام") }
-    var unit by remember { mutableStateOf(existing?.unit ?: "قطعة") }
-    var buyPrice by remember { mutableStateOf(existing?.purchasePrice?.let { Formatters.formatNumber(it).replace(",", "") } ?: "") }
-    var sellPrice by remember { mutableStateOf(existing?.salePrice?.let { Formatters.formatNumber(it).replace(",", "") } ?: "") }
-    var stockQty by remember { mutableStateOf(existing?.stockQuantity?.let { Formatters.formatNumber(it).replace(",", "") } ?: "0") }
-    var minStock by remember { mutableStateOf(existing?.minStockLevel?.let { Formatters.formatNumber(it).replace(",", "") } ?: "5") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (existing == null) "إضافة صنف جديد" else "تعديل الصنف", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("اسم الصنف *") }, singleLine = true)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = sku, onValueChange = { sku = it }, label = { Text("الكود / باركود") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = category, onValueChange = { category = it }, label = { Text("التصنيف") }, singleLine = true, modifier = Modifier.weight(1f))
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = buyPrice, onValueChange = { buyPrice = it }, label = { Text("سعر الشراء ($baseCurrency)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = sellPrice, onValueChange = { sellPrice = it }, label = { Text("سعر البيع ($baseCurrency)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f))
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = unit, onValueChange = { unit = it }, label = { Text("الوحدة") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = minStock, onValueChange = { minStock = it }, label = { Text("حد التنبيه") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f))
-                }
-                if (existing == null) {
-                    OutlinedTextField(
-                        value = stockQty,
-                        onValueChange = { stockQty = it },
-                        label = { Text("الرصيد الافتتاحي (اختياري)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(onClick = {
-                if (name.isBlank()) return@Button
-                onSave(
-                    (existing ?: ProductEntity(name = name)).copy(
-                        name = name.trim(),
-                        sku = sku.trim(),
-                        category = category.trim().ifBlank { "عام" },
-                        unit = unit.trim().ifBlank { "قطعة" },
-                        purchasePrice = buyPrice.toDoubleOrNull() ?: 0.0,
-                        salePrice = sellPrice.toDoubleOrNull() ?: 0.0,
-                        stockQuantity = if (existing == null) (stockQty.toDoubleOrNull() ?: 0.0) else existing.stockQuantity,
-                        minStockLevel = minStock.toDoubleOrNull() ?: 5.0
-                    )
-                )
-            }) { Text("حفظ") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } }
-    )
+private fun PriceMiniPill(label: String, value: String, color: Color, modifier: Modifier = Modifier) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = color.copy(alpha = 0.09f),
+        modifier = modifier
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = color)
+            Text(value, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = color)
+        }
+    }
 }

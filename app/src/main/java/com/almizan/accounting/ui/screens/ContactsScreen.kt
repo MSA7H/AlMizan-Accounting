@@ -36,9 +36,10 @@ import com.almizan.accounting.util.ShareHelper
 fun ContactsScreen(
     state: AppUiState,
     viewModel: AccountingViewModel,
+    initialTab: Int = 0, // 0 = Customers, 1 = Importers, 2 = Suppliers
     onBack: () -> Unit
 ) {
-    var selectedTab by remember { mutableStateOf(0) } // 0 = Customers, 1 = Suppliers
+    var selectedTab by remember(initialTab) { mutableStateOf(initialTab.coerceIn(0, 2)) }
     var search by remember { mutableStateOf("") }
     var editingContact by remember { mutableStateOf<ContactEntity?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
@@ -55,11 +56,16 @@ fun ContactsScreen(
         return
     }
 
-    val currentType = if (selectedTab == 0) ContactType.CUSTOMER else ContactType.SUPPLIER
+    val currentType = when (selectedTab) {
+        0 -> ContactType.CUSTOMER
+        1 -> ContactType.IMPORTER
+        else -> ContactType.SUPPLIER
+    }
+
     val filtered = remember(state.contacts, currentType, search) {
         state.contacts.filter { c ->
             c.type == currentType &&
-                (search.isBlank() || c.name.contains(search, true) || c.phone.contains(search, true))
+                (search.isBlank() || c.name.contains(search, true) || c.phone.contains(search, true) || c.address.contains(search, true))
         }
     }
     val totalBalance = remember(filtered) { filtered.sumOf { it.balanceBase } }
@@ -68,7 +74,7 @@ fun ContactsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("العملاء والموردين", fontWeight = FontWeight.Bold) },
+                title = { Text("العملاء والمستوردين والموردين", fontWeight = FontWeight.Bold) },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع") } },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = EmeraldDeep,
@@ -83,7 +89,15 @@ fun ContactsScreen(
                 containerColor = EmeraldDeep,
                 contentColor = Color.White,
                 icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                text = { Text(if (selectedTab == 0) "عميل جديد" else "مورد جديد") }
+                text = {
+                    Text(
+                        when (selectedTab) {
+                            0 -> "عميل جديد"
+                            1 -> "مستورد جديد"
+                            else -> "مورد جديد"
+                        }
+                    )
+                }
             )
         }
     ) { padding ->
@@ -94,13 +108,34 @@ fun ContactsScreen(
                 .background(MaterialTheme.colorScheme.background)
         ) {
             TabRow(selectedTabIndex = selectedTab) {
-                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("العملاء (${state.contacts.count { it.type == ContactType.CUSTOMER }})") })
-                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("الموردين (${state.contacts.count { it.type == ContactType.SUPPLIER }})") })
+                Tab(
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    text = { Text("العملاء (${state.contacts.count { it.type == ContactType.CUSTOMER }})") }
+                )
+                Tab(
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    text = { Text("المستوردين (${state.contacts.count { it.type == ContactType.IMPORTER }})") }
+                )
+                Tab(
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
+                    text = { Text("الموردين (${state.contacts.count { it.type == ContactType.SUPPLIER }})") }
+                )
             }
 
             Surface(color = EmeraldLight, modifier = Modifier.fillMaxWidth()) {
                 Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(if (selectedTab == 0) "إجمالي ذمم العملاء (لنا)" else "إجمالي ذمم الموردين (علينا)", color = EmeraldDeep, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        when (selectedTab) {
+                            0 -> "إجمالي ذمم العملاء (لنا)"
+                            1 -> "إجمالي ذمم المستوردين (علينا)"
+                            else -> "إجمالي ذمم الموردين (علينا)"
+                        },
+                        color = EmeraldDeep,
+                        fontWeight = FontWeight.SemiBold
+                    )
                     Text(Formatters.formatMoney(totalBalance, baseCur), color = EmeraldDeep, fontWeight = FontWeight.Bold)
                 }
             }
@@ -108,10 +143,10 @@ fun ContactsScreen(
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },
-                placeholder = { Text("بحث بالاسم أو الهاتف...") },
+                placeholder = { Text("بحث بالاسم، الهاتف، أو بلد الاستيراد...") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 singleLine = true,
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
             )
 
@@ -119,20 +154,36 @@ fun ContactsScreen(
                 if (filtered.isEmpty()) {
                     item {
                         EmptyStateCard(
-                            icon = Icons.Default.People,
-                            title = if (selectedTab == 0) "لا يوجد عملاء مسجلون" else "لا يوجد موردون مسجلون",
-                            subtitle = "أضف بيانات العملاء والموردين لمتابعة كشوفات الحساب والذمم والحدود الائتمانية.",
-                            actionLabel = if (selectedTab == 0) "إضافة عميل" else "إضافة مورد",
+                            icon = if (selectedTab == 1) Icons.Default.LocalShipping else Icons.Default.People,
+                            title = when (selectedTab) {
+                                0 -> "لا يوجد عملاء مسجلون"
+                                1 -> "لا يوجد مستوردون مسجلون بعد"
+                                else -> "لا يوجد موردون مسجلون"
+                            },
+                            subtitle = if (selectedTab == 1) {
+                                "أضف المستوردين الذين تستورد البضاعة منهم لاختيارهم مباشرة عند إضافة المنتجات ومعرفة أسعار كل مستورد."
+                            } else {
+                                "أضف بيانات العملاء والموردين لمتابعة كشوفات الحساب والذمم والحدود الائتمانية."
+                            },
+                            actionLabel = when (selectedTab) {
+                                0 -> "إضافة عميل"
+                                1 -> "إضافة مستورد"
+                                else -> "إضافة مورد"
+                            },
                             onAction = { showAddDialog = true }
                         )
                     }
                 }
                 items(filtered, key = { it.id }) { contact ->
+                    val linkedProductsCount = if (ContactType.isVendor(contact.type)) {
+                        state.products.count { it.importerId == contact.id }
+                    } else 0
+
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { viewingContactId = contact.id },
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
                     ) {
@@ -142,9 +193,27 @@ fun ContactsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(contact.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                if (contact.phone.isNotBlank()) {
-                                    Text("${contact.phone} ${if (contact.address.isNotBlank()) "• ${contact.address}" else ""}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(contact.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    if (contact.type == ContactType.IMPORTER) {
+                                        StatusBadge("مستورد", InfoBlue)
+                                    }
+                                }
+                                if (contact.phone.isNotBlank() || contact.address.isNotBlank()) {
+                                    Text(
+                                        listOf(contact.phone, contact.address).filter { it.isNotBlank() }.joinToString(" • "),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (linkedProductsCount > 0) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        "عدد البضائع المرتبطة: $linkedProductsCount منتج (اضغط لعرض الأسعار والكشف)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = EmeraldPrimary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
                                 }
                                 if (contact.creditLimit > 0 && contact.balanceBase > contact.creditLimit) {
                                     Spacer(Modifier.height(4.dp))
@@ -205,12 +274,17 @@ private fun ContactStatementScreen(
     val rows = remember(contact.id, state.invoices, state.vouchers) {
         viewModel.computeContactStatement(contact)
     }
+    val importedProducts = remember(contact.id, state.products) {
+        if (ContactType.isVendor(contact.type)) {
+            state.products.filter { it.importerId == contact.id }
+        } else emptyList()
+    }
     val baseCur = state.settings.baseCurrency
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("كشف حساب: ${contact.name}", fontWeight = FontWeight.Bold) },
+                title = { Text("كشف ${ContactType.labelAr(contact.type)}: ${contact.name}", fontWeight = FontWeight.Bold) },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع") } },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = EmeraldDeep,
@@ -250,9 +324,10 @@ private fun ContactStatementScreen(
         Column(modifier = Modifier.fillMaxSize().padding(padding).background(MaterialTheme.colorScheme.background)) {
             Surface(color = EmeraldLight, modifier = Modifier.fillMaxWidth()) {
                 Row(modifier = Modifier.padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Column {
-                        Text(ContactType.labelAr(contact.type), style = MaterialTheme.typography.labelMedium, color = EmeraldDeep)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(ContactType.labelAr(contact.type), style = MaterialTheme.typography.labelMedium, color = EmeraldDeep, fontWeight = FontWeight.Bold)
                         if (contact.phone.isNotBlank()) Text(contact.phone, style = MaterialTheme.typography.bodySmall, color = EmeraldDeep)
+                        if (contact.address.isNotBlank()) Text(contact.address, style = MaterialTheme.typography.labelSmall, color = EmeraldDeep)
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text("الرصيد المستحق", style = MaterialTheme.typography.labelSmall, color = EmeraldDeep)
@@ -266,10 +341,44 @@ private fun ContactStatementScreen(
                 }
             }
 
-            LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                // Imported Products Catalog & Cost History for Importers / Suppliers
+                if (importedProducts.isNotEmpty()) {
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            elevation = CardDefaults.cardElevation(2.dp)
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Icon(Icons.Default.LocalShipping, contentDescription = null, tint = InfoBlue)
+                                    Text("البضائع المستوردة منه وأسعارها (${importedProducts.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = InfoBlue)
+                                }
+                                importedProducts.forEach { prod ->
+                                    HorizontalDivider()
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(prod.name, fontWeight = FontWeight.SemiBold)
+                                            Text("كود: ${prod.sku} • متوفر: ${Formatters.formatNumber(prod.stockQuantity)} ${prod.unit}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            Text("علينا: ${Formatters.formatMoney(prod.purchasePrice, baseCur)}", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = EmeraldPrimary)
+                                            if (prod.importCostUsd > 0.0) {
+                                                Text("استيراد: ${Formatters.formatMoney(prod.importCostUsd, state.settings.secondaryCurrency)}", style = MaterialTheme.typography.labelSmall, color = GoldAccent)
+                                            }
+                                            Text("جملة: ${Formatters.formatCompactMoney(prod.wholesalePrice, baseCur)} | مفرد: ${Formatters.formatCompactMoney(prod.salePrice, baseCur)}", style = MaterialTheme.typography.labelSmall, color = ProfitGreen)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (rows.isEmpty()) {
                     item {
-                        EmptyStateCard(Icons.Default.Description, "لا توجد معاملات مسجلة", "ستظهر هنا كافة الفواتير والدفعات والسندات مع الرصيد المتراكم.")
+                        EmptyStateCard(Icons.Default.Description, "لا توجد معاملات مالية مسجلة", "ستظهر هنا كافة الفواتير والدفعات والسندات مع الرصيد المتراكم.")
                     }
                 }
                 items(rows) { row ->
@@ -317,9 +426,16 @@ private fun ContactEditorDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("الاسم الكامل / الشركة *") }, singleLine = true)
-                OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("رقم الهاتف") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone), singleLine = true)
-                OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text("العنوان") }, singleLine = true)
-                OutlinedTextField(value = creditLimit, onValueChange = { creditLimit = it }, label = { Text("الحد الائتماني (اختياري)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
+                OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("رقم الهاتف / واتساب") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone), singleLine = true)
+                OutlinedTextField(
+                    value = address,
+                    onValueChange = { address = it },
+                    label = { Text(if (defaultType == ContactType.IMPORTER) "بلد ومصدر الاستيراد (دبي / الصين / تركيا...)" else "العنوان") },
+                    singleLine = true
+                )
+                if (defaultType == ContactType.CUSTOMER) {
+                    OutlinedTextField(value = creditLimit, onValueChange = { creditLimit = it }, label = { Text("الحد الائتماني (اختياري)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
+                }
                 OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("ملاحظات") }, singleLine = true)
             }
         },

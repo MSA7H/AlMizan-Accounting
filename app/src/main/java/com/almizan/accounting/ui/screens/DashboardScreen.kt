@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.almizan.accounting.data.local.entity.ContactType
 import com.almizan.accounting.data.local.entity.InvoiceStatus
 import com.almizan.accounting.data.local.entity.InvoiceType
 import com.almizan.accounting.data.local.entity.UserRole
@@ -43,6 +44,8 @@ fun DashboardScreen(
     onOpenInstallments: () -> Unit,
     onOpenReports: () -> Unit,
     onOpenContacts: () -> Unit,
+    onOpenImporters: () -> Unit,
+    onOpenSettings: () -> Unit,
     onLoadDemoData: () -> Unit,
     onLockApp: () -> Unit
 ) {
@@ -65,31 +68,31 @@ fun DashboardScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
-        contentPadding = PaddingValues(bottom = 24.dp)
+        contentPadding = PaddingValues(bottom = 28.dp)
     ) {
-        // Hero Header Card
+        // Upgraded Executive Hero Header with Top Scannable Telegram Channel QR
         item {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(
-                        Brush.horizontalGradient(listOf(EmeraldDeep, EmeraldPrimary)),
-                        shape = RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp)
+                        Brush.verticalGradient(listOf(EmeraldDeep, EmeraldPrimary, Color(0xFF0A3D39))),
+                        shape = RoundedCornerShape(bottomStart = 28.dp, bottomEnd = 28.dp)
                     )
-                    .padding(horizontal = 18.dp, vertical = 18.dp)
+                    .padding(horizontal = 16.dp, vertical = 16.dp)
             ) {
                 Column {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.Top
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                             Text(
                                 text = state.settings.companyName,
                                 style = MaterialTheme.typography.titleLarge,
                                 color = Color.White,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.ExtraBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -98,51 +101,62 @@ fun DashboardScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color(0xFFCCFBF1)
                             )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            // Dual currency live toggle pill
-                            Surface(
-                                shape = RoundedCornerShape(20.dp),
-                                color = Color.White.copy(alpha = 0.16f),
-                                modifier = Modifier.clickable { showInSecondary = !showInSecondary }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            Spacer(Modifier.height(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Surface(
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = Color.White.copy(alpha = 0.16f),
+                                    modifier = Modifier.clickable { showInSecondary = !showInSecondary }
                                 ) {
-                                    Icon(Icons.Default.SwapHoriz, contentDescription = null, tint = Color(0xFFFDE68A), modifier = Modifier.size(16.dp))
-                                    Text(
-                                        text = if (showInSecondary) secCur else baseCur,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(Icons.Default.SwapHoriz, contentDescription = null, tint = Color(0xFFFDE68A), modifier = Modifier.size(16.dp))
+                                        Text(
+                                            text = if (showInSecondary) "عرض بـ $secCur" else "عرض بـ $baseCur",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                if (state.settings.pinEnabled) {
+                                    Surface(
+                                        shape = RoundedCornerShape(20.dp),
+                                        color = Color.White.copy(alpha = 0.16f),
+                                        modifier = Modifier.clickable(onClick = onLockApp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(Icons.Default.Lock, contentDescription = "قفل", tint = Color.White, modifier = Modifier.size(14.dp))
+                                            Text("قفل", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                                        }
+                                    }
                                 }
                             }
-                            if (state.settings.pinEnabled) {
-                                IconButton(
-                                    onClick = onLockApp,
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(Color.White.copy(alpha = 0.15f))
-                                ) {
-                                    Icon(Icons.Default.Lock, contentDescription = "قفل", tint = Color.White, modifier = Modifier.size(18.dp))
-                                }
-                            }
                         }
+
+                        // Top-Left Telegram Channel QR Code Tile (tap to expand or configure)
+                        TopChannelQrBadge(
+                            settings = state.settings,
+                            onConfigureClick = onOpenSettings
+                        )
                     }
 
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(14.dp))
 
-                    // Total Cash & Bank Hero Balance
+                    // Total Cash & Bank Hero Balance Card
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = Color.White.copy(alpha = 0.13f),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
+                        Column(modifier = Modifier.padding(15.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -154,12 +168,13 @@ fun DashboardScreen(
                                     color = Color(0xFFCCFBF1)
                                 )
                                 Text(
-                                    text = "سعر الصرف: 1 $secCur = ${Formatters.formatNumber(rate)} $baseCur",
+                                    text = "1 $secCur = ${Formatters.formatNumber(rate)} $baseCur",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFFFDE68A)
+                                    color = Color(0xFFFDE68A),
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             }
-                            Spacer(Modifier.height(6.dp))
+                            Spacer(Modifier.height(4.dp))
                             Text(
                                 text = displayMoney(dash.cashAndBankBalance),
                                 style = MaterialTheme.typography.headlineMedium,
@@ -174,7 +189,7 @@ fun DashboardScreen(
                             Text(
                                 text = "المعادل: $altVal",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.8f)
+                                color = Color.White.copy(alpha = 0.85f)
                             )
                         }
                     }
@@ -204,7 +219,7 @@ fun DashboardScreen(
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "شجرة الحسابات جاهزة للعمل فوراً. يمكنك البدء بإدخال فواتيرك الحقيقية أو تحميل بيانات تجريبية لشركة عراقية (فواتير بالدينار والدولار، مخزون، أقساط، وتقارير مالية) لاستكشاف كامل النظام.",
+                            text = "شجرة الحسابات جاهزة فوراً. يمكنك إدخال بضاعتك ومستورديك مباشرة أو تحميل بيانات تجريبية متكاملة لاستكشاف النظام.",
                             style = MaterialTheme.typography.bodySmall,
                             color = Color(0xFF92400E)
                         )
@@ -253,7 +268,7 @@ fun DashboardScreen(
             }
         }
 
-        // Quick Actions Strip
+        // Quick Actions Strip (including POS Barcode Sale & Importers)
         item {
             Column(modifier = Modifier.padding(top = 12.dp)) {
                 Box(modifier = Modifier.padding(horizontal = 16.dp)) {
@@ -265,10 +280,18 @@ fun DashboardScreen(
                 ) {
                     item {
                         QuickActionButton(
-                            title = "فاتورة بيع",
-                            icon = Icons.Default.AddShoppingCart,
+                            title = "بيع بالباركود",
+                            icon = Icons.Default.QrCodeScanner,
                             color = ProfitGreen,
                             onClick = onCreateSaleInvoice
+                        )
+                    }
+                    item {
+                        QuickActionButton(
+                            title = "المستوردين",
+                            icon = Icons.Default.LocalShipping,
+                            color = Color(0xFF0284C7),
+                            onClick = onOpenImporters
                         )
                     }
                     item {
@@ -313,6 +336,7 @@ fun DashboardScreen(
 
         // Executive KPIs Grid (2x3)
         item {
+            val importersCount = state.contacts.count { it.type == ContactType.IMPORTER }
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 SectionHeader(title = "المؤشرات المالية")
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -345,20 +369,20 @@ fun DashboardScreen(
                         onClick = onOpenContacts
                     )
                     KpiCard(
-                        title = "ذمم الموردين (علينا)",
+                        title = "ذمم المستوردين/الموردين",
                         value = displayMoney(dash.payablesBalance),
-                        subtitle = "مستحق السداد",
-                        icon = Icons.Default.Store,
+                        subtitle = "$importersCount مستورد مسجل",
+                        icon = Icons.Default.LocalShipping,
                         accentColor = LossRed,
                         modifier = Modifier.weight(1f),
-                        onClick = onOpenContacts
+                        onClick = onOpenImporters
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     KpiCard(
                         title = "قيمة المخزون",
                         value = displayMoney(dash.inventoryValue),
-                        subtitle = "${state.products.size} صنف",
+                        subtitle = "${state.products.size} منتج",
                         icon = Icons.Default.Inventory,
                         accentColor = GoldAccent,
                         modifier = Modifier.weight(1f),
@@ -480,7 +504,7 @@ private fun QuickActionButton(
         tonalElevation = 2.dp,
         shadowElevation = 2.dp,
         modifier = Modifier
-            .width(108.dp)
+            .width(106.dp)
             .clickable(onClick = onClick)
     ) {
         Column(
@@ -489,8 +513,8 @@ private fun QuickActionButton(
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(13.dp))
                     .background(color.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center
             ) {

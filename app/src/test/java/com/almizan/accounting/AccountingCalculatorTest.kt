@@ -234,4 +234,55 @@ class AccountingCalculatorTest {
         )
         assertFalse(AccountingCalculator.isBalanced(badLines))
     }
+
+    @Test
+    fun serialBarcodeGenerator_incrementsUniquelyWithoutCollision() {
+        val first = AccountingCalculator.generateNextSerialBarcode(emptyList())
+        assertEquals("ALM-000101", first)
+
+        val next = AccountingCalculator.generateNextSerialBarcode(listOf("ALM-000101", "ALM-000105", "OTHER-999"))
+        assertEquals("ALM-000106", next)
+    }
+
+    @Test
+    fun telegramUrlNormalizer_andProfitMarginCalculator() {
+        assertEquals("https://t.me/AlMizanStore", AccountingCalculator.normalizeChannelUrl("@AlMizanStore"))
+        assertEquals("https://t.me/MyShop", AccountingCalculator.normalizeChannelUrl("t.me/MyShop"))
+        assertEquals("https://example.com", AccountingCalculator.normalizeChannelUrl("https://example.com"))
+        assertEquals(25.0, AccountingCalculator.calculateProfitMarginPercent(100_000.0, 125_000.0), 0.01)
+    }
+
+    @Test
+    fun importerContactStatement_tracksPurchasesAndPaymentsCorrectly() {
+        val importer = ContactEntity(id = 9, name = "مستورد الخليج", type = ContactType.IMPORTER, balanceBase = 2_000_000.0)
+        val purchase = InvoiceEntity(
+            id = 20,
+            invoiceNumber = "PUR-0001",
+            type = InvoiceType.PURCHASE,
+            contactId = 9,
+            contactName = "مستورد الخليج",
+            dateMillis = 1000L,
+            totalBaseAmount = 5_000_000.0,
+            paidBaseAmount = 3_000_000.0,
+            remainingBaseAmount = 2_000_000.0,
+            status = InvoiceStatus.PARTIAL
+        )
+        val payment = VoucherEntity(
+            id = 8,
+            voucherNumber = "PAY-0001",
+            type = VoucherType.PAYMENT,
+            dateMillis = 2000L,
+            contactId = 9,
+            contactName = "مستورد الخليج",
+            invoiceId = 20,
+            cashAccountId = 1,
+            counterAccountId = 8,
+            amount = 1_000_000.0,
+            baseAmount = 1_000_000.0,
+            description = "دفعة للمستورد"
+        )
+        val rows = AccountingCalculator.computeContactStatement(importer, listOf(purchase), listOf(payment))
+        assertEquals(3, rows.size)
+        assertEquals(2_000_000.0, rows.last().runningBalance, 0.01)
+    }
 }

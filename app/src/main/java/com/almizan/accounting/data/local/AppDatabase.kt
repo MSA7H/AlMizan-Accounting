@@ -24,7 +24,7 @@ import com.almizan.accounting.data.local.entity.*
         CompanySettingsEntity::class,
         UserEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -56,13 +56,26 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE products ADD COLUMN wholesalePrice REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE products ADD COLUMN importerId INTEGER")
+                db.execSQL("ALTER TABLE products ADD COLUMN importerName TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE products ADD COLUMN importCostUsd REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE company_settings ADD COLUMN qrChannelLabel TEXT NOT NULL DEFAULT 'قناة التلغرام'")
+                db.execSQL("ALTER TABLE company_settings ADD COLUMN qrChannelUrl TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE company_settings ADD COLUMN showQrOnInvoices INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE invoices ADD COLUMN priceTier TEXT NOT NULL DEFAULT 'RETAIL'")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     "almizan_accounting.db"
-                ).addMigrations(MIGRATION_1_2).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { INSTANCE = it }
             }
         }
     }

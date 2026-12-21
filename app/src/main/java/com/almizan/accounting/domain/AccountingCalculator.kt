@@ -560,7 +560,7 @@ object AccountingCalculator {
 
         vouchers.filter { it.contactId == contact.id }.forEach { v ->
             val reducesDebt = (contact.type == ContactType.CUSTOMER && v.type == VoucherType.RECEIPT) ||
-                (contact.type == ContactType.SUPPLIER && v.type == VoucherType.PAYMENT)
+                (ContactType.isVendor(contact.type) && v.type == VoucherType.PAYMENT)
             events.add(
                 RawEvent(
                     dateMillis = v.dateMillis,
@@ -586,6 +586,48 @@ object AccountingCalculator {
                 runningBalance = running
             )
         }
+    }
+
+    /**
+     * Generates a unique sequential serial barcode (e.g., ALM-000101, ALM-000102...)
+     * guaranteed not to collide with any existing SKU in inventory.
+     */
+    fun generateNextSerialBarcode(existingSkus: Collection<String>, prefix: String = "ALM"): String {
+        val cleanPrefix = prefix.trim().uppercase().ifBlank { "ALM" }
+        val regex = Regex("^${Regex.escape(cleanPrefix)}-(\\d+)$")
+        var maxNum = 100L
+        val normalizedSet = existingSkus.map { it.trim().uppercase() }.toHashSet()
+        for (sku in normalizedSet) {
+            val match = regex.matchEntire(sku)
+            val num = match?.groupValues?.getOrNull(1)?.toLongOrNull()
+            if (num != null && num > maxNum) maxNum = num
+        }
+        var next = maxNum + 1
+        var candidate = "$cleanPrefix-${next.toString().padStart(6, '0')}"
+        while (candidate in normalizedSet) {
+            next++
+            candidate = "$cleanPrefix-${next.toString().padStart(6, '0')}"
+        }
+        return candidate
+    }
+
+    /**
+     * Normalizes a Telegram handle (@channel) or short URL (t.me/channel) into a scannable HTTPS URL.
+     */
+    fun normalizeChannelUrl(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return ""
+        return when {
+            trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+            trimmed.startsWith("@") -> "https://t.me/${trimmed.removePrefix("@").trim()}"
+            trimmed.startsWith("t.me/", ignoreCase = true) -> "https://$trimmed"
+            else -> trimmed
+        }
+    }
+
+    fun calculateProfitMarginPercent(cost: Double, sellPrice: Double): Double {
+        if (cost <= 0.0) return 0.0
+        return round2(((sellPrice - cost) / cost) * 100.0)
     }
 
     fun hashPin(pin: String): String {

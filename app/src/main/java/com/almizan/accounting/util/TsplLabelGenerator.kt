@@ -254,19 +254,13 @@ object TsplLabelRenderer {
         canvas.drawColor(Color.WHITE)
         canvas.drawBitmap(topBmp, 0f, 6f, null)
 
-        // Draw crisp visual barcode representation in preview
-        val barPaint = Paint().apply { color = Color.BLACK }
-        val leftMargin = (w * 0.12f).toInt()
-        val usableW = w - leftMargin * 2
-        val barsCount = (barcodeCode.length * 6 + 18).coerceAtLeast(36)
-        val barStep = usableW.toFloat() / barsCount
-        for (i in 0 until barsCount) {
-            val ch = barcodeCode[i % barcodeCode.length].code
-            val drawBar = ((ch + i * 7) % 3 != 0) || i < 3 || i >= barsCount - 3
-            if (drawBar) {
-                val x0 = leftMargin + i * barStep
-                canvas.drawRect(x0, barcodeY.toFloat(), x0 + barStep * 0.72f, (barcodeY + barcodeHeight).toFloat(), barPaint)
-            }
+        // Draw real scannable Code 128 barcode in preview using ZXing
+        val leftMargin = (w * 0.08f).toInt()
+        val usableW = (w - leftMargin * 2).coerceAtLeast(80)
+        val realBars = QrCodeGenerator.generateCode128Bitmap(barcodeCode, usableW, barcodeHeight)
+        if (realBars != null) {
+            canvas.drawBitmap(realBars, leftMargin.toFloat(), barcodeY.toFloat(), null)
+            realBars.recycle()
         }
         val codePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.BLACK

@@ -2,6 +2,7 @@ package com.almizan.accounting.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -15,13 +16,16 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.almizan.accounting.data.local.entity.UserEntity
 import com.almizan.accounting.data.local.entity.UserRole
+import com.almizan.accounting.domain.AccountingCalculator
 import com.almizan.accounting.ui.components.DropdownPickerField
 import com.almizan.accounting.ui.components.StatusBadge
 import com.almizan.accounting.ui.theme.*
@@ -29,6 +33,7 @@ import com.almizan.accounting.ui.viewmodel.AccountingViewModel
 import com.almizan.accounting.ui.viewmodel.AppUiState
 import com.almizan.accounting.util.Formatters
 import com.almizan.accounting.util.PrintBridgeClient
+import com.almizan.accounting.util.QrCodeGenerator
 import com.almizan.accounting.util.ShareHelper
 import kotlinx.coroutines.launch
 
@@ -50,6 +55,9 @@ fun SettingsScreen(
     var address by remember(s) { mutableStateOf(s.address) }
     var taxNumber by remember(s) { mutableStateOf(s.taxNumber) }
     var invoiceFooter by remember(s) { mutableStateOf(s.invoiceFooter) }
+    var qrChannelLabel by remember(s) { mutableStateOf(s.qrChannelLabel) }
+    var qrChannelUrl by remember(s) { mutableStateOf(s.qrChannelUrl) }
+    var showQrOnInvoices by remember(s) { mutableStateOf(s.showQrOnInvoices) }
     var baseCurrency by remember(s) { mutableStateOf(s.baseCurrency) }
     var secondaryCurrency by remember(s) { mutableStateOf(s.secondaryCurrency) }
     var exchangeRateText by remember(s) { mutableStateOf(Formatters.formatNumber(s.exchangeRate).replace(",", "")) }
@@ -146,6 +154,71 @@ fun SettingsScreen(
                     }
                     OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text("العنوان") }, enabled = isAdmin, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = invoiceFooter, onValueChange = { invoiceFooter = it }, label = { Text("تذييل الفاتورة") }, enabled = isAdmin, modifier = Modifier.fillMaxWidth())
+                }
+            }
+
+            // Telegram / Social Channel QR Code Card (Displayed at Top of App & A4 Invoices)
+            Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Default.QrCode2, contentDescription = null, tint = InfoBlue)
+                        Text("كود QR لقناة التلغرام أو المتجر (يظهر بالأعلى)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    }
+                    Text(
+                        "أدخل رابط قناة التلغرام (أو @اسم_القناة) ليظهر كود QR قابل للمسح تلقائياً في أعلى الصفحة الرئيسية وأعلى جميع فواتير وتقارير A4.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = qrChannelLabel,
+                        onValueChange = { qrChannelLabel = it },
+                        label = { Text("العنوان تحت الكود (مثال: قناة التلغرام)") },
+                        enabled = isAdmin,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = qrChannelUrl,
+                        onValueChange = { qrChannelUrl = it },
+                        label = { Text("رابط القناة أو المعرّف (مثال: @MyChannel أو https://t.me/MyChannel)") },
+                        enabled = isAdmin,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("إظهار QR أعلى فواتير وتقارير A4 المطبوعة", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                        Switch(checked = showQrOnInvoices, onCheckedChange = { if (isAdmin) showQrOnInvoices = it }, enabled = isAdmin)
+                    }
+                    val previewUrl = remember(qrChannelUrl) { AccountingCalculator.normalizeChannelUrl(qrChannelUrl) }
+                    val qrPreviewBmp = remember(previewUrl) {
+                        if (previewUrl.isNotBlank()) QrCodeGenerator.generateQrBitmap(previewUrl, 220) else null
+                    }
+                    if (qrPreviewBmp != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(EmeraldLight.copy(alpha = 0.45f))
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Image(
+                                bitmap = qrPreviewBmp.asImageBitmap(),
+                                contentDescription = "معاينة QR التلغرام",
+                                modifier = Modifier
+                                    .size(76.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color.White)
+                                    .padding(4.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(qrChannelLabel.ifBlank { "قناة التلغرام" }, fontWeight = FontWeight.Bold, color = EmeraldDeep)
+                                Text(previewUrl, style = MaterialTheme.typography.labelSmall, color = EmeraldPrimary)
+                                Text("معاينة حية — جاهز للمسح ✓", style = MaterialTheme.typography.labelSmall, color = ProfitGreen, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
                 }
             }
 
@@ -436,7 +509,10 @@ fun SettingsScreen(
                             labelWidthMm = lW,
                             labelHeightMm = lH,
                             labelGapMm = lG,
-                            labelDensity = lD
+                            labelDensity = lD,
+                            qrChannelLabel = qrChannelLabel.trim().ifBlank { "قناة التلغرام" },
+                            qrChannelUrl = AccountingCalculator.normalizeChannelUrl(qrChannelUrl),
+                            showQrOnInvoices = showQrOnInvoices
                         )
                     )
                     if (bridgeHost.isNotBlank() && (defaultA4Printer.isNotBlank() || defaultTsplPrinter.isNotBlank())) {
