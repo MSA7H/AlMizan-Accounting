@@ -340,6 +340,7 @@ fun CreateInvoiceScreen(
     var showBarcodeScanner by remember { mutableStateOf(false) }
     var lastScanFeedback by remember { mutableStateOf("") }
     var showCustomLineDialog by remember { mutableStateOf(false) }
+    var showQuickContactDialog by remember { mutableStateOf(false) }
     var editingPriceIndex by remember { mutableStateOf<Int?>(null) }
     var mixedQtyTarget by remember { mutableStateOf<Pair<ProductEntity, Int?>?>(null) } // (product, existingDraftIdx)
 
@@ -918,18 +919,42 @@ fun CreateInvoiceScreen(
                 }
             }
 
-            // Party & Direct WhatsApp Link Preview
-            DropdownPickerField(
-                label = if (isSale) "العميل (اختياري للنقدي)" else "المستورد / المورد (اختياري للنقدي)",
-                selectedText = selectedContact?.let { "${it.name} (${ContactType.labelAr(it.type)})" }
-                    ?: if (isSale) "عميل نقدي مباشر" else "مورد / مستورد نقدي",
-                options = listOf<ContactEntity?>(null) + contacts,
-                itemLabel = { c ->
-                    c?.let { "${it.name} — ${ContactType.labelAr(it.type)}" }
-                        ?: if (isSale) "عميل نقدي مباشر" else "مورد / مستورد نقدي"
-                },
-                onSelect = { selectedContact = it }
-            )
+            // Party Selector + Fast In-Invoice Add Customer/Vendor Button & Direct WhatsApp Business Link
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                DropdownPickerField(
+                    label = if (isSale) "العميل (اختياري للنقدي)" else "المستورد / المورد (اختياري للنقدي)",
+                    selectedText = selectedContact?.let { "${it.name} (${ContactType.labelAr(it.type)})" }
+                        ?: if (isSale) "عميل نقدي مباشر" else "مورد / مستورد نقدي",
+                    options = listOf<ContactEntity?>(null) + contacts,
+                    itemLabel = { c ->
+                        c?.let { "${it.name} — ${ContactType.labelAr(it.type)}" }
+                            ?: if (isSale) "عميل نقدي مباشر" else "مورد / مستورد نقدي"
+                    },
+                    onSelect = { selectedContact = it },
+                    modifier = Modifier.weight(1f)
+                )
+                FilledTonalButton(
+                    onClick = { showQuickContactDialog = true },
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 15.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = EmeraldPrimary.copy(alpha = 0.14f),
+                        contentColor = EmeraldDeep
+                    )
+                ) {
+                    Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        if (isSale) "عميل جديد" else "مورد جديد",
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+            }
 
             selectedContact?.let { c ->
                 val wa = WhatsAppHelper.buildWhatsAppUrl(c.phone)
@@ -941,7 +966,7 @@ fun CreateInvoiceScreen(
                             .fillMaxWidth()
                             .clickable {
                                 if (!WhatsAppHelper.openWhatsAppChat(context, c.phone)) {
-                                    viewModel.emitMessage("تعذر فتح تطبيق واتساب")
+                                    viewModel.emitMessage("تعذر فتح تطبيق واتساب بزنس")
                                 }
                             }
                     ) {
@@ -952,7 +977,7 @@ fun CreateInvoiceScreen(
                         ) {
                             Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, tint = InvoiceWhatsAppGreen, modifier = Modifier.size(16.dp))
                             Text(
-                                "واتساب ${c.name}: $wa",
+                                "واتساب بزنس ${c.name}: $wa",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = InvoiceWhatsAppGreen,
                                 fontWeight = FontWeight.Bold,
@@ -1257,6 +1282,177 @@ fun CreateInvoiceScreen(
             }
         )
     }
+
+    if (showQuickContactDialog) {
+        QuickInvoiceContactDialog(
+            isSale = isSale,
+            companyName = state.settings.companyName,
+            baseCurrency = state.settings.baseCurrency,
+            onDismiss = { showQuickContactDialog = false },
+            onMessage = { viewModel.emitMessage(it) },
+            onSave = { newContact ->
+                viewModel.saveContact(newContact) { saved ->
+                    selectedContact = saved
+                    showQuickContactDialog = false
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun QuickInvoiceContactDialog(
+    isSale: Boolean,
+    companyName: String,
+    baseCurrency: String,
+    onDismiss: () -> Unit,
+    onMessage: (String) -> Unit,
+    onSave: (ContactEntity) -> Unit
+) {
+    val context = LocalContext.current
+    var name by remember { mutableStateOf("") }
+    var phone by remember { mutableStateOf("") }
+    var address by remember { mutableStateOf("") }
+    var creditLimitText by remember { mutableStateOf("0") }
+    var notes by remember { mutableStateOf("") }
+    var contactType by remember {
+        mutableStateOf(if (isSale) ContactType.CUSTOMER else ContactType.IMPORTER)
+    }
+    val previewWaUrl = remember(phone) { WhatsAppHelper.buildWhatsAppUrl(phone) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Default.PersonAdd, contentDescription = null, tint = EmeraldPrimary)
+                Text(
+                    if (isSale) "تسجيل عميل جديد (سريع)" else "تسجيل مورد / مستورد جديد",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (!isSale) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = contactType == ContactType.IMPORTER,
+                            onClick = { contactType = ContactType.IMPORTER },
+                            label = { Text("مستورد") }
+                        )
+                        FilterChip(
+                            selected = contactType == ContactType.SUPPLIER,
+                            onClick = { contactType = ContactType.SUPPLIER },
+                            label = { Text("مورد محلي") }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text(if (isSale) "اسم العميل / المحل *" else "اسم المورد / المستورد *") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = phone,
+                    onValueChange = { phone = it },
+                    label = { Text("رقم الهاتف / واتساب بزنس (مثال: 07701234567)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                if (previewWaUrl.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = InvoiceWhatsAppGreen.copy(alpha = 0.12f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                val ok = WhatsAppHelper.openWhatsAppChat(
+                                    context,
+                                    phone,
+                                    "السلام عليكم ${name.ifBlank { "" }}، تحية من $companyName"
+                                )
+                                if (!ok) onMessage("تعذر فتح تطبيق واتساب بزنس")
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, tint = InvoiceWhatsAppGreen, modifier = Modifier.size(16.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("رابط واتساب بزنس المباشر:", style = MaterialTheme.typography.labelSmall, color = InvoiceWhatsAppGreen, fontWeight = FontWeight.Bold)
+                                Text(previewWaUrl, style = MaterialTheme.typography.labelSmall, color = InvoiceWhatsAppGreen, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = InvoiceWhatsAppGreen, modifier = Modifier.size(15.dp))
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = address,
+                    onValueChange = { address = it },
+                    label = { Text("العنوان / المنطقة") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (isSale) {
+                    OutlinedTextField(
+                        value = creditLimitText,
+                        onValueChange = { creditLimitText = it },
+                        label = { Text("الحد الائتماني ($baseCurrency - اختياري)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                OutlinedTextField(
+                    value = notes,
+                    onValueChange = { notes = it },
+                    label = { Text("ملاحظات (اختياري)") },
+                    maxLines = 2,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val cleanName = name.trim()
+                    if (cleanName.isBlank()) {
+                        onMessage("يرجى إدخال اسم العميل أولاً")
+                        return@Button
+                    }
+                    onSave(
+                        ContactEntity(
+                            name = cleanName,
+                            type = contactType,
+                            phone = phone.trim(),
+                            address = address.trim(),
+                            creditLimit = creditLimitText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
+                            notes = notes.trim()
+                        )
+                    )
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = EmeraldDeep)
+            ) {
+                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("حفظ واختيار بالفاتورة", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("إلغاء") }
+        }
+    )
 }
 
 @Composable
@@ -1668,7 +1864,7 @@ fun InvoiceDetailScreen(
                 }
             }
 
-            // Action 3: Direct WhatsApp Customer Chat + Send Invoice Image via WhatsApp!
+            // Action 3: Direct WhatsApp Business Customer Chat + Send Invoice Image via WhatsApp Business!
             if (customerContact != null && customerWaUrl.isNotBlank()) {
                 Card(
                     shape = RoundedCornerShape(16.dp),
@@ -1678,7 +1874,7 @@ fun InvoiceDetailScreen(
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, tint = InvoiceWhatsAppGreen)
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("واتساب العميل المباشر (${customerContact.name})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = InvoiceWhatsAppGreen)
+                                Text("واتساب بزنس العميل المباشر (${customerContact.name})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = InvoiceWhatsAppGreen)
                                 Text(customerWaUrl, style = MaterialTheme.typography.labelSmall, color = InvoiceWhatsAppGreen, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
@@ -1701,7 +1897,7 @@ fun InvoiceDetailScreen(
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(5.dp))
-                                Text("إرسال صورة الفاتورة", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                Text("إرسال لواتساب بزنس", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                             }
                             OutlinedButton(
                                 onClick = {
@@ -1710,13 +1906,13 @@ fun InvoiceDetailScreen(
                                         customerContact.phone,
                                         "السلام عليكم ${customerContact.name}، مرفق لكم فاتورة رقم ${invoice.invoiceNumber} بقيمة ${Formatters.formatMoney(invoice.totalAmount, invoice.currency)}."
                                     )
-                                    if (!ok) viewModel.emitMessage("تعذر فتح تطبيق واتساب")
+                                    if (!ok) viewModel.emitMessage("تعذر فتح تطبيق واتساب بزنس")
                                 },
                                 modifier = Modifier.weight(0.95f)
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = InvoiceWhatsAppGreen, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("فتح المحادثة", style = MaterialTheme.typography.labelMedium, color = InvoiceWhatsAppGreen, fontWeight = FontWeight.Bold)
+                                Text("فتح بزنس", style = MaterialTheme.typography.labelMedium, color = InvoiceWhatsAppGreen, fontWeight = FontWeight.Bold)
                             }
                         }
                     }

@@ -262,7 +262,7 @@ fun ContactsScreen(
                                                 contact.phone,
                                                 "السلام عليكم ${contact.name}، تحية من ${state.settings.companyName}"
                                             )
-                                            if (!ok) viewModel.emitMessage("تعذر فتح واتساب على هذا الجهاز")
+                                            if (!ok) viewModel.emitMessage("تعذر فتح واتساب بزنس على هذا الجهاز")
                                         }
                                 ) {
                                     Row(
@@ -273,7 +273,7 @@ fun ContactsScreen(
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
                                             Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, tint = WhatsAppGreen, modifier = Modifier.size(16.dp))
                                             Text(
-                                                "محادثة واتساب مباشرة: $waUrl",
+                                                "محادثة واتساب بزنس مباشرة: $waUrl",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = WhatsAppGreen,
                                                 fontWeight = FontWeight.Bold,
@@ -408,7 +408,7 @@ private fun ContactStatementScreen(
                                         contact.phone,
                                         "السلام عليكم ${contact.name}، تحية من ${state.settings.companyName}. رصيدكم الحالي: ${Formatters.formatMoney(contact.balanceBase, baseCur)}"
                                     )
-                                    if (!ok) viewModel.emitMessage("تعذر فتح تطبيق واتساب")
+                                    if (!ok) viewModel.emitMessage("تعذر فتح تطبيق واتساب بزنس")
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = WhatsAppGreen),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -416,7 +416,7 @@ private fun ContactStatementScreen(
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("محادثة واتساب", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                Text("واتساب بزنس", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                             }
                             OutlinedButton(
                                 onClick = {
@@ -536,12 +536,12 @@ private fun ContactEditorDialog(
                 OutlinedTextField(
                     value = phone,
                     onValueChange = { phone = it },
-                    label = { Text("رقم الهاتف / واتساب (مثال: 07701234567)") },
+                    label = { Text("رقم الهاتف / واتساب بزنس (مثال: 07701234567)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                     singleLine = true
                 )
 
-                // Instant WhatsApp Direct Link Preview as user enters phone!
+                // Instant WhatsApp Business Direct Link Preview as user enters phone!
                 if (previewWaUrl.isNotBlank()) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
@@ -554,7 +554,7 @@ private fun ContactEditorDialog(
                                     phone,
                                     "السلام عليكم ${name.ifBlank { "" }}، تحية من $companyName"
                                 )
-                                if (!ok) onMessage("تعذر فتح واتساب على هذا الجهاز")
+                                if (!ok) onMessage("تعذر فتح واتساب بزنس على هذا الجهاز")
                             }
                     ) {
                         Row(
@@ -564,7 +564,7 @@ private fun ContactEditorDialog(
                         ) {
                             Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, tint = WhatsAppGreen, modifier = Modifier.size(18.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("رابط محادثة واتساب المباشر:", style = MaterialTheme.typography.labelSmall, color = WhatsAppGreen, fontWeight = FontWeight.Bold)
+                                Text("رابط محادثة واتساب بزنس المباشر:", style = MaterialTheme.typography.labelSmall, color = WhatsAppGreen, fontWeight = FontWeight.Bold)
                                 Text(previewWaUrl, style = MaterialTheme.typography.labelSmall, color = WhatsAppGreen, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "تجربة الرابط", tint = WhatsAppGreen, modifier = Modifier.size(16.dp))

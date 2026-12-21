@@ -1,5 +1,6 @@
 package com.almizan.accounting.util
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -8,10 +9,20 @@ import java.io.File
 import java.net.URLEncoder
 
 /**
- * WhatsApp direct chat link builder and invoice image sharing utility.
+ * WhatsApp Business-first direct chat link builder and invoice/statement image sharing utility.
+ * Targets WhatsApp Business (`com.whatsapp.w4b`) by default, falling back to regular WhatsApp (`com.whatsapp`)
+ * or system browser only if WhatsApp Business is not installed.
  * Automatically normalizes Iraqi local numbers (07xxxxxxxxx -> 9647xxxxxxxxx) and international numbers.
  */
 object WhatsAppHelper {
+
+    const val PACKAGE_WHATSAPP_BUSINESS = "com.whatsapp.w4b"
+    const val PACKAGE_WHATSAPP_PERSONAL = "com.whatsapp"
+
+    val PREFERRED_PACKAGES: List<String> = listOf(
+        PACKAGE_WHATSAPP_BUSINESS,
+        PACKAGE_WHATSAPP_PERSONAL
+    )
 
     fun normalizeWhatsAppPhone(rawPhone: String, defaultCountryCode: String = "964"): String {
         val digits = rawPhone.filter { it.isDigit() }
@@ -38,11 +49,48 @@ object WhatsAppHelper {
         }
     }
 
-    fun openWhatsAppChat(context: Context, rawPhone: String, prefillText: String = ""): Boolean {
-        val url = buildWhatsAppUrl(rawPhone, prefillText)
-        if (url.isBlank()) return false
+    fun buildWhatsAppApiUrl(rawPhone: String, prefillText: String = ""): String {
+        val normalized = normalizeWhatsAppPhone(rawPhone)
+        if (normalized.isBlank()) return ""
+        return if (prefillText.isBlank()) {
+            "https://api.whatsapp.com/send?phone=$normalized"
+        } else {
+            val encoded = URLEncoder.encode(prefillText, "UTF-8")
+            "https://api.whatsapp.com/send?phone=$normalized&text=$encoded"
+        }
+    }
+
+    private fun isPackageInstalled(context: Context, packageName: String): Boolean {
         return runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            context.packageManager.getPackageInfo(packageName, 0)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun openWhatsAppChat(context: Context, rawPhone: String, prefillText: String = ""): Boolean {
+        val apiUrl = buildWhatsAppApiUrl(rawPhone, prefillText)
+        val waMeUrl = buildWhatsAppUrl(rawPhone, prefillText)
+        if (apiUrl.isBlank() || waMeUrl.isBlank()) return false
+
+        // 1. Force WhatsApp Business (com.whatsapp.w4b) first, then regular WhatsApp only if Business isn't installed
+        for (pkg in PREFERRED_PACKAGES) {
+            if (!isPackageInstalled(context, pkg)) continue
+            for (targetUrl in listOf(apiUrl, waMeUrl)) {
+                val started = runCatching {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)).apply {
+                        setPackage(pkg)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(intent)
+                    true
+                }.getOrDefault(false)
+                if (started) return true
+            }
+        }
+
+        // 2. Fallback to browser link if neither WhatsApp app is installed
+        return runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(waMeUrl)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
@@ -59,33 +107,31 @@ object WhatsAppHelper {
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", imageFile)
         val normalizedPhone = normalizeWhatsAppPhone(rawPhone)
 
-        // Try targeting WhatsApp or WhatsApp Business directly with jid extra if phone provided
-        val packages = listOf("com.whatsapp", "com.whatsapp.w4b")
-        for (pkg in packages) {
-            val installed = runCatching {
-                context.packageManager.getPackageInfo(pkg, 0)
+        // Prioritize WhatsApp Business (com.whatsapp.w4b) directly with jid extra & explicit URI permission
+        for (pkg in PREFERRED_PACKAGES) {
+            if (!isPackageInstalled(context, pkg)) continue
+            runCatching {
+                context.grantUriPermission(pkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val waIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "image/png"
+                setPackage(pkg)
+                putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = ClipData.newRawUri("AlMizanInvoice", uri)
+                if (caption.isNotBlank()) putExtra(Intent.EXTRA_TEXT, caption)
+                if (normalizedPhone.isNotBlank()) {
+                    putExtra("jid", "$normalizedPhone@s.whatsapp.net")
+                }
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val started = runCatching {
+                context.startActivity(waIntent)
                 true
             }.getOrDefault(false)
-            if (installed) {
-                val waIntent = Intent(Intent.ACTION_SEND).apply {
-                    type = "image/png"
-                    setPackage(pkg)
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    if (caption.isNotBlank()) putExtra(Intent.EXTRA_TEXT, caption)
-                    if (normalizedPhone.isNotBlank()) {
-                        putExtra("jid", "$normalizedPhone@s.whatsapp.net")
-                    }
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                val started = runCatching {
-                    context.startActivity(waIntent)
-                    true
-                }.getOrDefault(false)
-                if (started) return
-            }
+            if (started) return
         }
 
-        // Fallback to system share sheet if WhatsApp isn't installed
+        // Fallback to system share sheet if neither WhatsApp Business nor WhatsApp is installed
         ShareHelper.shareFile(context, imageFile, "image/png", "إرسال صورة الفاتورة")
     }
 }

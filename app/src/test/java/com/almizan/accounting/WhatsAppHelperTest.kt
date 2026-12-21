@@ -23,4 +23,13 @@ class WhatsAppHelperTest {
         assertTrue(withMsg.startsWith("https://wa.me/9647701234567?text="))
         assertEquals("", WhatsAppHelper.buildWhatsAppUrl(""))
     }
+
+    @Test
+    fun whatsappBusinessIsFirstPreferredPackageAndApiUrlIsValid() {
+        assertEquals(WhatsAppHelper.PACKAGE_WHATSAPP_BUSINESS, WhatsAppHelper.PREFERRED_PACKAGES.first())
+        assertEquals("com.whatsapp.w4b", WhatsAppHelper.PREFERRED_PACKAGES.first())
+        assertEquals("https://api.whatsapp.com/send?phone=9647701234567", WhatsAppHelper.buildWhatsAppApiUrl("07701234567"))
+        val apiWithMsg = WhatsAppHelper.buildWhatsAppApiUrl("07701234567", "مرحباً")
+        assertTrue(apiWithMsg.startsWith("https://api.whatsapp.com/send?phone=9647701234567&text="))
+    }
 }
