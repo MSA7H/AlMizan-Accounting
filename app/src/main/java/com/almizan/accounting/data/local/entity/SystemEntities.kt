@@ -50,7 +50,21 @@ data class CompanySettingsEntity(
     // Telegram / Social Channel QR displayed at top of app & A4 invoices
     val qrChannelLabel: String = "قناة التلغرام",
     val qrChannelUrl: String = "",
-    val showQrOnInvoices: Boolean = true
+    val showQrOnInvoices: Boolean = true,
+    // Professional Invoice Print Customization for Windows 7 Bridge (High-Res PDF & B&W Laser)
+    val bridgeMonochromeOnly: Boolean = true,     // طباعة الجسر بالأبيض والأسود فقط
+    val bridgePrintDpi: Int = 300,                // دقة الطباعة العالية (300 DPI)
+    val bridgeArchivePdf: Boolean = true,         // حفظ نسخة PDF عالية الدقة على الجسر
+    val invoiceTitleSale: String = "فاتورة مبيعات",
+    val invoiceFontScale: Float = 1.0f,           // 0.85, 1.0, 1.15, 1.30
+    val invoiceMarginPt: Int = 28,                // 16..42 pt
+    val invoiceShowPriceTier: Boolean = true,
+    val invoiceShowItemUnit: Boolean = true,
+    val invoiceShowNotes: Boolean = true,
+    val invoiceShowRemaining: Boolean = true,
+    val invoiceShowSignatureLine: Boolean = true,
+    val invoiceShowTaxNumber: Boolean = true,
+    val invoiceCopiesDefault: Int = 1
 )
 
 @Entity(

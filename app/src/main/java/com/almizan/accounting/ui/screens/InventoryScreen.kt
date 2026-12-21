@@ -21,6 +21,7 @@ import com.almizan.accounting.data.local.entity.StockMovementType
 import com.almizan.accounting.ui.components.BarcodePrintDialog
 import com.almizan.accounting.ui.components.BarcodeScannerDialog
 import com.almizan.accounting.ui.components.EmptyStateCard
+import com.almizan.accounting.ui.components.ProductThumbnail
 import com.almizan.accounting.ui.components.StatusBadge
 import com.almizan.accounting.ui.theme.*
 import com.almizan.accounting.ui.viewmodel.AccountingViewModel
@@ -202,9 +203,15 @@ fun InventoryScreen(
                             Column(modifier = Modifier.padding(14.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    ProductThumbnail(
+                                        imagePath1 = prod.imagePath1,
+                                        imagePath2 = prod.imagePath2,
+                                        productName = prod.name,
+                                        size = 56.dp
+                                    )
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(prod.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                         Text(
@@ -335,6 +342,7 @@ fun InventoryScreen(
             product = prod,
             settings = state.settings,
             initialCopies = 1,
+            onSaveDefaultSize = { w, h, g -> viewModel.saveDefaultLabelSize(w, h, g) },
             onDismiss = { barcodeProduct = null },
             onMessage = { viewModel.emitMessage(it) }
         )

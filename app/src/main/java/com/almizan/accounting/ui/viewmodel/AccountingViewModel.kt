@@ -547,14 +547,29 @@ class AccountingViewModel(private val repo: AccountingRepository) : ViewModel() 
         return AccountingCalculator.computeContactStatement(contact, s.invoices, s.vouchers)
     }
 
-    fun printPdfA4ViaBridge(pdfFile: java.io.File, title: String, copies: Int = 1) {
+    fun saveDefaultLabelSize(widthMm: Int, heightMm: Int, gapMm: Int) {
+        viewModelScope.launch {
+            val updated = uiState.value.settings.copy(
+                labelWidthMm = widthMm.coerceIn(20, 110),
+                labelHeightMm = heightMm.coerceIn(15, 100),
+                labelGapMm = gapMm.coerceIn(1, 10)
+            )
+            repo.saveSettings(updated)
+            emitMessage("تم حفظ مقاس الملصق الافتراضي (${updated.labelWidthMm}×${updated.labelHeightMm} مم) ✓")
+        }
+    }
+
+    fun printPdfA4ViaBridge(pdfFile: java.io.File, title: String, copies: Int? = null) {
         val cfg = uiState.value.settings
         if (cfg.bridgeHost.isBlank()) {
             emitMessage("اضبط عنوان جسر ويندوز 7 أولاً من الإعدادات ← جسر الطباعة")
             return
         }
+        val finalCopies = (copies ?: cfg.invoiceCopiesDefault).coerceIn(1, 20)
+        val dpi = cfg.bridgePrintDpi.coerceIn(150, 300)
         viewModelScope.launch {
-            emitMessage("جاري إرسال المستند إلى طابعة A4 عبر جسر ويندوز 7...")
+            val modeLabel = if (cfg.bridgeMonochromeOnly) "أبيض وأسود" else "ملوّن"
+            emitMessage("جاري إرسال الفاتورة ($modeLabel • ${dpi} DPI PDF) عبر جسر ويندوز 7...")
             com.almizan.accounting.util.PrintBridgeClient.printA4PdfViaBridge(
                 host = cfg.bridgeHost,
                 port = cfg.bridgePort,
@@ -562,7 +577,10 @@ class AccountingViewModel(private val repo: AccountingRepository) : ViewModel() 
                 printerName = cfg.defaultA4Printer,
                 documentTitle = title,
                 pdfFile = pdfFile,
-                copies = copies
+                copies = finalCopies,
+                dpi = dpi,
+                monochrome = cfg.bridgeMonochromeOnly,
+                archivePdf = cfg.bridgeArchivePdf
             ).onSuccess { msg ->
                 emitMessage(msg)
             }.onFailure { err ->

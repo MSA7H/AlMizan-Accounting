@@ -86,10 +86,11 @@ fun ReportsScreen(
                     if (selectedTab in 0..2) {
                         IconButton(onClick = {
                             runCatching {
+                                val mono = state.settings.bridgeMonochromeOnly
                                 val (file, title) = when (selectedTab) {
-                                    0 -> PdfExporter.exportIncomeStatementPdf(context, state.settings, incomeReport, periodBounds.second) to "قائمة الدخل (${periodBounds.second})"
-                                    1 -> PdfExporter.exportBalanceSheetPdf(context, state.settings, state.balanceSheet) to "الميزانية العمومية"
-                                    else -> PdfExporter.exportTrialBalancePdf(context, state.settings, state.trialBalance) to "ميزان المراجعة"
+                                    0 -> PdfExporter.exportIncomeStatementPdf(context, state.settings, incomeReport, periodBounds.second, monochrome = mono) to "قائمة الدخل (${periodBounds.second})"
+                                    1 -> PdfExporter.exportBalanceSheetPdf(context, state.settings, state.balanceSheet, monochrome = mono) to "الميزانية العمومية"
+                                    else -> PdfExporter.exportTrialBalancePdf(context, state.settings, state.trialBalance, monochrome = mono) to "ميزان المراجعة"
                                 }
                                 viewModel.printPdfA4ViaBridge(file, title)
                             }.onFailure { viewModel.emitMessage("تعذر تجهيز التقرير للطباعة: ${it.message}") }
@@ -99,9 +100,9 @@ fun ReportsScreen(
                         IconButton(onClick = {
                             runCatching {
                                 val file = when (selectedTab) {
-                                    0 -> PdfExporter.exportIncomeStatementPdf(context, state.settings, incomeReport, periodBounds.second)
-                                    1 -> PdfExporter.exportBalanceSheetPdf(context, state.settings, state.balanceSheet)
-                                    else -> PdfExporter.exportTrialBalancePdf(context, state.settings, state.trialBalance)
+                                    0 -> PdfExporter.exportIncomeStatementPdf(context, state.settings, incomeReport, periodBounds.second, monochrome = false)
+                                    1 -> PdfExporter.exportBalanceSheetPdf(context, state.settings, state.balanceSheet, monochrome = false)
+                                    else -> PdfExporter.exportTrialBalancePdf(context, state.settings, state.trialBalance, monochrome = false)
                                 }
                                 ShareHelper.shareFile(context, file, "application/pdf", "مشاركة التقرير المالي PDF")
                             }.onFailure { viewModel.emitMessage("تعذر تصدير PDF: ${it.message}") }

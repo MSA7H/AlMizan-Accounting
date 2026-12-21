@@ -87,7 +87,7 @@ std::string buildStatusJson() {
     LeaveCriticalSection(&g_lock);
 
     std::ostringstream oss;
-    oss << "{\"ok\":true,\"app\":\"AlMizanPrintBridge\",\"version\":\"1.1.0\",\"os\":\"Windows 32-bit\","
+    oss << "{\"ok\":true,\"app\":\"AlMizanPrintBridge\",\"version\":\"1.3.0\",\"os\":\"Windows 32-bit\","
         << "\"computerName\":\"" << jsonEscape(pc) << "\","
         << "\"ip\":\"" << jsonEscape(ip) << "\","
         << "\"port\":" << cfg.port << ","
@@ -159,7 +159,7 @@ void handleHttpClient(SOCKET client) {
         return;
     }
 
-    constexpr size_t MAX_BODY_BYTES = 32 * 1024 * 1024; // 32 MB for multi-page A4 PNGs
+    constexpr size_t MAX_BODY_BYTES = 64 * 1024 * 1024; // 64 MB for multi-page 300-DPI A4 PDF + PNGs
     if (contentLength > MAX_BODY_BYTES) {
         sendAll(client, buildHttpResponse(413, "Payload Too Large", "application/json; charset=utf-8", "{\"ok\":false,\"message\":\"حجم ملف الطباعة كبير جداً\"}"));
         closesocket(client);
@@ -218,12 +218,23 @@ void handleHttpClient(SOCKET client) {
         LeaveCriticalSection(&g_lock);
         appendLog("Config updated | A4: " + a4 + " | TSPL: " + tspl);
         response = buildHttpResponse(200, "OK", "application/json; charset=utf-8", "{\"ok\":true,\"message\":\"تم حفظ إعدادات الطابعات بنجاح\"}");
-    } else if (req.method == "POST" && req.path == "/api/print/a4-images") {
+    } else if (req.method == "POST" && (req.path == "/api/print/a4-images" || req.path == "/api/print/a4-pdf")) {
         std::string printer = extractJsonString(req.body, "printer", cfg.defaultA4Printer);
         if (printer.empty()) printer = cfg.defaultA4Printer;
         std::string title = extractJsonString(req.body, "title", "AlMizan A4 Invoice");
         int copies = extractJsonInt(req.body, "copies", 1);
+        bool monochrome = extractJsonInt(req.body, "monochrome", 1) != 0;
         auto pagesB64 = extractJsonStringArray(req.body, "pagesBase64");
+
+        // Optional High-Res PDF Archive saved cleanly in printed_pdfs/
+        std::string pdfB64 = extractJsonString(req.body, "pdfBase64", "");
+        std::string savedPdfPath;
+        if (!pdfB64.empty()) {
+            auto pdfBytes = base64Decode(pdfB64);
+            if (saveArchivedPdf(title, pdfBytes, savedPdfPath)) {
+                appendLog("PDF ARCHIVED -> " + savedPdfPath);
+            }
+        }
 
         std::vector<std::vector<uint8_t>> decodedPages;
         decodedPages.reserve(pagesB64.size());
@@ -232,11 +243,24 @@ void handleHttpClient(SOCKET client) {
         }
 
         std::string err;
-        bool ok = printA4PngPages(printer, title, decodedPages, copies, err);
+        bool ok = false;
+        if (!decodedPages.empty()) {
+            ok = printA4PngPages(printer, title, decodedPages, copies, monochrome, err);
+        } else if (!savedPdfPath.empty()) {
+            std::wstring pdfW = utf8ToWide(savedPdfPath);
+            std::wstring prnW = L"\"" + utf8ToWide(printer) + L"\"";
+            HINSTANCE res = ShellExecuteW(nullptr, L"printto", pdfW.c_str(), prnW.c_str(), nullptr, SW_HIDE);
+            ok = reinterpret_cast<intptr_t>(res) > 32;
+            if (!ok) err = "فشلت طباعة PDF المباشرة عبر ويندوز (تأكد من وجود قارئ PDF أو أرسل صفحات 300 DPI)";
+        } else {
+            err = "لا توجد صفحات أو ملف PDF للطباعة";
+        }
+
         if (ok) {
             ++g_jobCount;
-            appendLog("A4 PRINT OK | " + title + " | " + std::to_string(decodedPages.size()) + " page(s) -> " + printer);
-            std::string body = "{\"ok\":true,\"message\":\"تمت طباعة مستند A4 بنجاح\",\"pages\":" + std::to_string(decodedPages.size()) + ",\"printer\":\"" + jsonEscape(printer) + "\"}";
+            std::string modeTag = monochrome ? "B&W" : "COLOR";
+            appendLog("A4 PRINT OK [" + modeTag + "] | " + title + " | " + std::to_string(std::max<size_t>(1, decodedPages.size())) + " page(s) -> " + printer);
+            std::string body = "{\"ok\":true,\"message\":\"تمت طباعة مستند A4 (" + std::string(monochrome ? "أبيض وأسود" : "ملون") + ") بنجاح\",\"pages\":" + std::to_string(decodedPages.size()) + ",\"printer\":\"" + jsonEscape(printer) + "\"}";
             response = buildHttpResponse(200, "OK", "application/json; charset=utf-8", body);
         } else {
             appendLog("A4 PRINT FAIL | " + title + " -> " + err);
@@ -389,7 +413,7 @@ DWORD WINAPI udpDiscoveryThread(LPVOID) {
             LeaveCriticalSection(&g_lock);
 
             std::ostringstream reply;
-            reply << "{\"app\":\"AlMizanPrintBridge\",\"version\":\"1.1.0\","
+            reply << "{\"app\":\"AlMizanPrintBridge\",\"version\":\"1.3.0\","
                   << "\"host\":\"" << jsonEscape(getComputerNameUtf8()) << "\","
                   << "\"ip\":\"" << jsonEscape(getLocalLanIpUtf8()) << "\","
                   << "\"port\":" << cfg.port << ","

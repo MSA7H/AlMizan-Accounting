@@ -75,6 +75,22 @@ fun SettingsScreen(
     var labelHeightText by remember(s) { mutableStateOf(s.labelHeightMm.toString()) }
     var labelGapText by remember(s) { mutableStateOf(s.labelGapMm.toString()) }
     var labelDensityText by remember(s) { mutableStateOf(s.labelDensity.toString()) }
+
+    // Professional Invoice A4 PDF & Bridge Customization state
+    var bridgeMonochromeOnly by remember(s) { mutableStateOf(s.bridgeMonochromeOnly) }
+    var bridgePrintDpi by remember(s) { mutableStateOf(s.bridgePrintDpi) }
+    var bridgeArchivePdf by remember(s) { mutableStateOf(s.bridgeArchivePdf) }
+    var invoiceTitleSale by remember(s) { mutableStateOf(s.invoiceTitleSale) }
+    var invoiceFontScale by remember(s) { mutableStateOf(s.invoiceFontScale) }
+    var invoiceMarginPt by remember(s) { mutableStateOf(s.invoiceMarginPt) }
+    var invoiceCopiesText by remember(s) { mutableStateOf(s.invoiceCopiesDefault.toString()) }
+    var invoiceShowPriceTier by remember(s) { mutableStateOf(s.invoiceShowPriceTier) }
+    var invoiceShowItemUnit by remember(s) { mutableStateOf(s.invoiceShowItemUnit) }
+    var invoiceShowNotes by remember(s) { mutableStateOf(s.invoiceShowNotes) }
+    var invoiceShowRemaining by remember(s) { mutableStateOf(s.invoiceShowRemaining) }
+    var invoiceShowSignatureLine by remember(s) { mutableStateOf(s.invoiceShowSignatureLine) }
+    var invoiceShowTaxNumber by remember(s) { mutableStateOf(s.invoiceShowTaxNumber) }
+
     var remotePrinters by remember { mutableStateOf<List<String>>(emptyList()) }
     var bridgeStatusText by remember { mutableStateOf("") }
     var bridgeBusy by remember { mutableStateOf(false) }
@@ -457,6 +473,122 @@ fun SettingsScreen(
                 }
             }
 
+            // Professional Invoice A4 PDF & Bridge Customization Card
+            Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Default.Tune, contentDescription = null, tint = EmeraldPrimary)
+                        Text("تخصيص فاتورة الطباعة والجسر (A4 PDF عالي الدقة)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    }
+                    Text(
+                        "تحكم كامل بتصميم وشكل الفاتورة المرسلة بصيغة PDF عالية الدقة إلى جسر ويندوز 7 مع فصل نمط الأبيض والأسود للطابعة عن الألوان عند المشاركة.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    // Monochrome Bridge Toggle
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("طباعة أبيض وأسود فقط عبر الجسر (ليزر)", fontWeight = FontWeight.SemiBold)
+                            Text("يوفّر الحبر ويجعل الكتابة حادة على الطابعات الأحادية، بينما تبقى مشاركة PDF والصور ملوّنة.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = bridgeMonochromeOnly, onCheckedChange = { if (isAdmin) bridgeMonochromeOnly = it }, enabled = isAdmin)
+                    }
+
+                    // Print DPI selector (200 vs 300 DPI)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("دقة PDF المرسلة إلى جسر الطباعة:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = bridgePrintDpi == 300,
+                                onClick = { if (isAdmin) bridgePrintDpi = 300 },
+                                enabled = isAdmin,
+                                label = { Text("300 DPI (عالي الدقة ليزر)") }
+                            )
+                            FilterChip(
+                                selected = bridgePrintDpi == 200,
+                                onClick = { if (isAdmin) bridgePrintDpi = 200 },
+                                enabled = isAdmin,
+                                label = { Text("200 DPI (سريع)") }
+                            )
+                        }
+                    }
+
+                    // Archive High-Res PDF copy on Windows 7 PC
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("أرشفة نسخة PDF أصلية على حاسوب ويندوز 7", fontWeight = FontWeight.SemiBold)
+                            Text("يحفظ الجسر ملف PDF عالي الدقة داخل مجلد printed_pdfs بجانب الطباعة الفورية.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = bridgeArchivePdf, onCheckedChange = { if (isAdmin) bridgeArchivePdf = it }, enabled = isAdmin)
+                    }
+
+                    HorizontalDivider()
+
+                    // Custom Sales Invoice Title & Default Copies
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = invoiceTitleSale,
+                            onValueChange = { invoiceTitleSale = it },
+                            label = { Text("عنوان فاتورة المبيعات") },
+                            placeholder = { Text("فاتورة بيع / قائمة بيع") },
+                            enabled = isAdmin,
+                            singleLine = true,
+                            modifier = Modifier.weight(1.6f)
+                        )
+                        OutlinedTextField(
+                            value = invoiceCopiesText,
+                            onValueChange = { if (it.length <= 2) invoiceCopiesText = it.filter { ch -> ch.isDigit() } },
+                            label = { Text("النسخ") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            enabled = isAdmin,
+                            singleLine = true,
+                            modifier = Modifier.weight(0.75f)
+                        )
+                    }
+
+                    // Font Scale selector
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("حجم خط جدول الفاتورة A4:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(0.9f to "صغير", 1.0f to "قياسي", 1.15f to "كبير", 1.25f to "عريض").forEach { (scaleVal, lbl) ->
+                                FilterChip(
+                                    selected = kotlin.math.abs(invoiceFontScale - scaleVal) < 0.03f,
+                                    onClick = { if (isAdmin) invoiceFontScale = scaleVal },
+                                    enabled = isAdmin,
+                                    label = { Text(lbl) }
+                                )
+                            }
+                        }
+                    }
+
+                    // Margins selector
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("هوامش ورقة A4:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(18 to "ضيق", 28 to "قياسي", 38 to "واسع").forEach { (mVal, lbl) ->
+                                FilterChip(
+                                    selected = invoiceMarginPt == mVal,
+                                    onClick = { if (isAdmin) invoiceMarginPt = mVal },
+                                    enabled = isAdmin,
+                                    label = { Text(lbl) }
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider()
+                    Text("إظهار وإخفاء عناصر الفاتورة المطبوعة:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+
+                    InvoiceSettingToggle("إظهار نوع التسعير (جملة / مفرد)", invoiceShowPriceTier, isAdmin) { invoiceShowPriceTier = it }
+                    InvoiceSettingToggle("إظهار عمود الوحدة (قطعة / كرتون)", invoiceShowItemUnit, isAdmin) { invoiceShowItemUnit = it }
+                    InvoiceSettingToggle("إظهار المدفوع والمتبقي (الذمم)", invoiceShowRemaining, isAdmin) { invoiceShowRemaining = it }
+                    InvoiceSettingToggle("إظهار ملاحظات الفاتورة", invoiceShowNotes, isAdmin) { invoiceShowNotes = it }
+                    InvoiceSettingToggle("إظهار الرقم الضريبي بالترويسة", invoiceShowTaxNumber, isAdmin) { invoiceShowTaxNumber = it }
+                    InvoiceSettingToggle("إظهار سطر التوقيع والختم أسفل الورقة", invoiceShowSignatureLine, isAdmin) { invoiceShowSignatureLine = it }
+                }
+            }
+
             // Appearance & Security
             Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -483,10 +615,11 @@ fun SettingsScreen(
                     val rate = exchangeRateText.toDoubleOrNull()?.takeIf { it > 0 } ?: s.exchangeRate
                     val tax = defaultTaxText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: s.defaultTaxRate
                     val bPort = bridgePortText.toIntOrNull()?.coerceIn(1024, 65535) ?: 9191
-                    val lW = labelWidthText.toIntOrNull()?.coerceIn(25, 110) ?: 50
-                    val lH = labelHeightText.toIntOrNull()?.coerceIn(15, 90) ?: 30
-                    val lG = labelGapText.toIntOrNull()?.coerceIn(1, 5) ?: 2
+                    val lW = labelWidthText.toIntOrNull()?.coerceIn(20, 110) ?: 50
+                    val lH = labelHeightText.toIntOrNull()?.coerceIn(15, 100) ?: 30
+                    val lG = labelGapText.toIntOrNull()?.coerceIn(1, 10) ?: 2
                     val lD = labelDensityText.toIntOrNull()?.coerceIn(1, 15) ?: 10
+                    val copiesDef = invoiceCopiesText.toIntOrNull()?.coerceIn(1, 20) ?: 1
                     viewModel.saveSettings(
                         s.copy(
                             companyName = companyName.trim().ifBlank { s.companyName },
@@ -512,7 +645,20 @@ fun SettingsScreen(
                             labelDensity = lD,
                             qrChannelLabel = qrChannelLabel.trim().ifBlank { "قناة التلغرام" },
                             qrChannelUrl = AccountingCalculator.normalizeChannelUrl(qrChannelUrl),
-                            showQrOnInvoices = showQrOnInvoices
+                            showQrOnInvoices = showQrOnInvoices,
+                            bridgeMonochromeOnly = bridgeMonochromeOnly,
+                            bridgePrintDpi = bridgePrintDpi.coerceIn(150, 300),
+                            bridgeArchivePdf = bridgeArchivePdf,
+                            invoiceTitleSale = invoiceTitleSale.trim().ifBlank { "فاتورة بيع" },
+                            invoiceFontScale = invoiceFontScale.coerceIn(0.85f, 1.35f),
+                            invoiceMarginPt = invoiceMarginPt.coerceIn(16, 44),
+                            invoiceShowPriceTier = invoiceShowPriceTier,
+                            invoiceShowItemUnit = invoiceShowItemUnit,
+                            invoiceShowNotes = invoiceShowNotes,
+                            invoiceShowRemaining = invoiceShowRemaining,
+                            invoiceShowSignatureLine = invoiceShowSignatureLine,
+                            invoiceShowTaxNumber = invoiceShowTaxNumber,
+                            invoiceCopiesDefault = copiesDef
                         )
                     )
                     if (bridgeHost.isNotBlank() && (defaultA4Printer.isNotBlank() || defaultTsplPrinter.isNotBlank())) {
@@ -695,3 +841,21 @@ private fun UserEditorDialog(
         dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } }
     )
 }
+
+@Composable
+private fun InvoiceSettingToggle(
+    label: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = { if (enabled) onCheckedChange(it) }, enabled = enabled)
+    }
+}
+

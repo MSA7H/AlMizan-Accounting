@@ -1,32 +1,42 @@
 package com.almizan.accounting.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.almizan.accounting.data.local.entity.*
 import com.almizan.accounting.domain.AccountingCalculator
 import com.almizan.accounting.domain.InvoiceDraftItem
+import com.almizan.accounting.ui.components.BarcodeScannerDialog
 import com.almizan.accounting.ui.components.DropdownPickerField
 import com.almizan.accounting.ui.components.EmptyStateCard
+import com.almizan.accounting.ui.components.ProductThumbnail
 import com.almizan.accounting.ui.components.StatusBadge
 import com.almizan.accounting.ui.theme.*
 import com.almizan.accounting.ui.viewmodel.AccountingViewModel
@@ -35,6 +45,20 @@ import com.almizan.accounting.util.CsvExporter
 import com.almizan.accounting.util.Formatters
 import com.almizan.accounting.util.PdfExporter
 import com.almizan.accounting.util.ShareHelper
+import com.almizan.accounting.util.WhatsAppHelper
+
+private val InvoiceWhatsAppGreen = Color(0xFF16A34A)
+
+private fun normalizeArabicSearch(text: String): String {
+    return text.trim().lowercase()
+        .replace('أ', 'ا')
+        .replace('إ', 'ا')
+        .replace('آ', 'ا')
+        .replace('ة', 'ه')
+        .replace('ى', 'ي')
+        .replace('ؤ', 'و')
+        .replace('ئ', 'ي')
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -62,7 +86,11 @@ fun InvoicesScreen(
             invoiceType = creatingType!!,
             state = state,
             viewModel = viewModel,
-            onDismiss = { creatingType = null }
+            onDismiss = { creatingType = null },
+            onInvoiceCreated = { newId ->
+                creatingType = null
+                selectedInvoiceId = newId
+            }
         )
         return
     }
@@ -80,6 +108,7 @@ fun InvoicesScreen(
     }
 
     val filtered = remember(state.invoices, filterTab, searchQuery) {
+        val normQ = normalizeArabicSearch(searchQuery)
         state.invoices.filter { inv ->
             val tabOk = when (filterTab) {
                 "SALE" -> inv.type == InvoiceType.SALE
@@ -87,9 +116,9 @@ fun InvoicesScreen(
                 "UNPAID" -> inv.status == InvoiceStatus.UNPAID || inv.status == InvoiceStatus.PARTIAL
                 else -> true
             }
-            val queryOk = searchQuery.isBlank() ||
-                inv.invoiceNumber.contains(searchQuery, ignoreCase = true) ||
-                inv.contactName.contains(searchQuery, ignoreCase = true)
+            val queryOk = normQ.isBlank() ||
+                normalizeArabicSearch(inv.invoiceNumber).contains(normQ) ||
+                normalizeArabicSearch(inv.contactName).contains(normQ)
             tabOk && queryOk
         }
     }
@@ -257,8 +286,10 @@ fun CreateInvoiceScreen(
     invoiceType: String,
     state: AppUiState,
     viewModel: AccountingViewModel,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onInvoiceCreated: (Long) -> Unit = { onDismiss() }
 ) {
+    val context = LocalContext.current
     val isSale = invoiceType == InvoiceType.SALE
     val contacts = remember(state.contacts, isSale) {
         if (isSale) state.contacts.filter { it.type == ContactType.CUSTOMER }
@@ -270,6 +301,7 @@ fun CreateInvoiceScreen(
             it.code in listOf(SystemAccountCode.CASH_IQD, SystemAccountCode.CASH_USD, SystemAccountCode.BANK)
         }
     }
+    val productMap = remember(state.products) { state.products.associateBy { it.id } }
 
     var selectedContact by remember { mutableStateOf<ContactEntity?>(null) }
     var priceTier by remember { mutableStateOf(PriceTier.RETAIL) } // RETAIL = مفرد, WHOLESALE = جملة
@@ -286,10 +318,11 @@ fun CreateInvoiceScreen(
     var notes by remember { mutableStateOf("") }
 
     val draftItems = remember { mutableStateListOf<InvoiceDraftItem>() }
-    var showAddItemDialog by remember { mutableStateOf(false) }
+    var searchProductQuery by remember { mutableStateOf("") }
     var showBarcodeScanner by remember { mutableStateOf(false) }
-    var quickBarcodeInput by remember { mutableStateOf("") }
     var lastScanFeedback by remember { mutableStateOf("") }
+    var showCustomLineDialog by remember { mutableStateOf(false) }
+    var editingPriceIndex by remember { mutableStateOf<Int?>(null) }
 
     val exchangeRate = exchangeRateText.toDoubleOrNull()?.takeIf { it > 0 } ?: state.settings.exchangeRate
     val discount = discountText.toDoubleOrNull() ?: 0.0
@@ -304,48 +337,81 @@ fun CreateInvoiceScreen(
         return AccountingCalculator.fromBaseCurrency(basePrice, targetCurrency, state.settings.baseCurrency, exchangeRate)
     }
 
+    fun addOrIncrementProduct(product: ProductEntity, clearSearch: Boolean = false) {
+        val existingIdx = draftItems.indexOfFirst { it.productId == product.id }
+        if (existingIdx >= 0) {
+            val cur = draftItems[existingIdx]
+            val newQty = AccountingCalculator.round2(cur.quantity + 1.0)
+            draftItems[existingIdx] = cur.copy(quantity = newQty)
+            lastScanFeedback = "✓ ${product.name} (الكمية: ${Formatters.formatNumber(newQty)})"
+        } else {
+            val unitPrice = resolveProductUnitPrice(product, priceTier, currency)
+            draftItems.add(
+                0,
+                InvoiceDraftItem(
+                    productId = product.id,
+                    productName = product.name,
+                    unit = product.unit,
+                    quantity = 1.0,
+                    unitPrice = unitPrice,
+                    costPriceBase = product.purchasePrice
+                )
+            )
+            lastScanFeedback = "✓ أُضيف: ${product.name} (${Formatters.formatMoney(unitPrice, currency)})"
+        }
+        if (clearSearch) searchProductQuery = ""
+    }
+
     fun addOrIncrementByBarcode(scannedCode: String) {
         val clean = scannedCode.trim()
         if (clean.isBlank()) return
+        val normClean = normalizeArabicSearch(clean)
         val matched = state.products.find { it.sku.equals(clean, ignoreCase = true) }
-            ?: state.products.find { it.sku.contains(clean, ignoreCase = true) || it.name.equals(clean, ignoreCase = true) }
+            ?: state.products.find {
+                it.sku.contains(clean, ignoreCase = true) ||
+                    normalizeArabicSearch(it.name) == normClean
+            }
         if (matched == null) {
             lastScanFeedback = "لم يتم العثور على باركود: $clean"
             viewModel.emitMessage("لم يتم العثور على منتج بالباركود: $clean")
             return
         }
-        val existingIdx = draftItems.indexOfFirst { it.productId == matched.id }
-        if (existingIdx >= 0) {
-            val cur = draftItems[existingIdx]
-            val newQty = AccountingCalculator.round2(cur.quantity + 1.0)
-            draftItems[existingIdx] = cur.copy(quantity = newQty)
-            lastScanFeedback = "✓ ${matched.name} (الكمية: ${Formatters.formatNumber(newQty)})"
-            viewModel.emitMessage("تمت زيادة كمية ${matched.name} إلى ${Formatters.formatNumber(newQty)}")
-        } else {
-            val unitPrice = resolveProductUnitPrice(matched, priceTier, currency)
-            draftItems.add(
-                InvoiceDraftItem(
-                    productId = matched.id,
-                    productName = matched.name,
-                    unit = matched.unit,
-                    quantity = 1.0,
-                    unitPrice = unitPrice,
-                    costPriceBase = matched.purchasePrice
-                )
-            )
-            lastScanFeedback = "✓ أُضيف: ${matched.name} (${Formatters.formatMoney(unitPrice, currency)})"
-            viewModel.emitMessage("تمت إضافة ${matched.name} عبر الباركود ✓")
-        }
+        addOrIncrementProduct(matched, clearSearch = false)
+        viewModel.emitMessage("تمت إضافة ${matched.name} ✓")
     }
 
-    fun applyPriceTierToCart(newTier: String) {
+    fun applyPriceTierToItems(newTier: String) {
         priceTier = newTier
         if (!isSale) return
         for (i in draftItems.indices) {
             val pid = draftItems[i].productId ?: continue
-            val prod = state.products.find { it.id == pid } ?: continue
+            val prod = productMap[pid] ?: continue
             val updatedPrice = resolveProductUnitPrice(prod, newTier, currency)
             draftItems[i] = draftItems[i].copy(unitPrice = updatedPrice)
+        }
+    }
+
+    // Instant per-character live product search (zero lag, Arabic-normalized)
+    val instantSearchResults = remember(state.products, searchProductQuery) {
+        val normQ = normalizeArabicSearch(searchProductQuery)
+        if (normQ.isEmpty()) {
+            emptyList()
+        } else {
+            state.products
+                .filter { p ->
+                    p.isActive && (
+                        normalizeArabicSearch(p.name).contains(normQ) ||
+                            normalizeArabicSearch(p.sku).contains(normQ) ||
+                            normalizeArabicSearch(p.category).contains(normQ) ||
+                            normalizeArabicSearch(p.importerName).contains(normQ)
+                        )
+                }
+                .sortedWith(
+                    compareByDescending<ProductEntity> { normalizeArabicSearch(it.sku) == normQ }
+                        .thenByDescending { normalizeArabicSearch(it.name).startsWith(normQ) }
+                        .thenBy { it.name }
+                )
+                .take(12)
         }
     }
 
@@ -402,7 +468,7 @@ fun CreateInvoiceScreen(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -410,13 +476,13 @@ fun CreateInvoiceScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(
                                 selected = priceTier == PriceTier.RETAIL,
-                                onClick = { applyPriceTierToCart(PriceTier.RETAIL) },
+                                onClick = { applyPriceTierToItems(PriceTier.RETAIL) },
                                 label = { Text("بيع بالمفرد") },
                                 leadingIcon = { Icon(Icons.Default.ShoppingBag, contentDescription = null, modifier = Modifier.size(16.dp)) }
                             )
                             FilterChip(
                                 selected = priceTier == PriceTier.WHOLESALE,
-                                onClick = { applyPriceTierToCart(PriceTier.WHOLESALE) },
+                                onClick = { applyPriceTierToItems(PriceTier.WHOLESALE) },
                                 label = { Text("بيع بالجملة") },
                                 leadingIcon = { Icon(Icons.Default.LocalShipping, contentDescription = null, modifier = Modifier.size(16.dp)) }
                             )
@@ -425,52 +491,276 @@ fun CreateInvoiceScreen(
                 }
             }
 
-            // POS Instant Barcode Finder Card (Camera Scan + Quick SKU Entry)
+            // UNIFIED Instant Per-Keystroke Search + Barcode Scanner + Invoice Items (Merged — No separate Cart!)
             Card(
                 shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = EmeraldLight.copy(alpha = 0.55f))
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
             ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = {
-                            lastScanFeedback = ""
-                            showBarcodeScanner = true
-                        },
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldDeep)
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(22.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("إيجاد وإضافة منتج عبر الباركود (كاميرا)", fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Default.Search, contentDescription = null, tint = EmeraldPrimary)
+                            Text(
+                                "البحث الفوري وإضافة الأصناف (${draftItems.size})",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        TextButton(
+                            onClick = { showCustomLineDialog = true },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(2.dp))
+                            Text("بند حر", style = MaterialTheme.typography.labelMedium)
+                        }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+
+                    // Live Instant Search Bar + Camera Barcode Trigger
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         OutlinedTextField(
-                            value = quickBarcodeInput,
-                            onValueChange = { quickBarcodeInput = it },
-                            placeholder = { Text("أو اكتب / امسح الباركود هنا...") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f)
-                        )
-                        FilledTonalButton(
-                            onClick = {
-                                if (quickBarcodeInput.isNotBlank()) {
-                                    addOrIncrementByBarcode(quickBarcodeInput)
-                                    quickBarcodeInput = ""
+                            value = searchProductQuery,
+                            onValueChange = { searchProductQuery = it },
+                            placeholder = { Text("اكتب أي حرف من اسم المنتج أو الباركود...") },
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = EmeraldPrimary) },
+                            trailingIcon = {
+                                if (searchProductQuery.isNotEmpty()) {
+                                    IconButton(onClick = { searchProductQuery = "" }) {
+                                        Icon(Icons.Default.Close, contentDescription = "مسح")
+                                    }
                                 }
                             },
-                            modifier = Modifier.height(52.dp)
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = {
+                                    if (instantSearchResults.size == 1) {
+                                        addOrIncrementProduct(instantSearchResults.first(), clearSearch = true)
+                                    } else if (searchProductQuery.isNotBlank()) {
+                                        addOrIncrementByBarcode(searchProductQuery)
+                                        searchProductQuery = ""
+                                    }
+                                }
+                            ),
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilledIconButton(
+                            onClick = {
+                                lastScanFeedback = ""
+                                showBarcodeScanner = true
+                            },
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = EmeraldDeep,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier.size(54.dp)
                         ) {
-                            Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("إيجاد")
+                            Icon(Icons.Default.QrCodeScanner, contentDescription = "مسح باركود بالكاميرا", modifier = Modifier.size(26.dp))
+                        }
+                    }
+
+                    // Instant Live Matching Results — Updates on EVERY keystroke!
+                    if (searchProductQuery.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = EmeraldLight.copy(alpha = 0.35f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, EmeraldPrimary.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        if (instantSearchResults.isEmpty()) "لا توجد منتجات مطابقة لـ \"$searchProductQuery\""
+                                        else "نتائج فورية (${instantSearchResults.size}) — اضغط للإضافة مباشرة:",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = EmeraldDeep,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+
+                                instantSearchResults.forEach { prod ->
+                                    val unitPrice = resolveProductUnitPrice(prod, priceTier, currency)
+                                    val inInvoiceQty = draftItems.find { it.productId == prod.id }?.quantity ?: 0.0
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surface,
+                                        tonalElevation = 1.dp,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { addOrIncrementProduct(prod, clearSearch = true) }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            ProductThumbnail(
+                                                imagePath1 = prod.imagePath1,
+                                                imagePath2 = prod.imagePath2,
+                                                productName = prod.name,
+                                                size = 44.dp
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    prod.name,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    "${prod.sku.ifBlank { prod.category }} • متوفر: ${Formatters.formatNumber(prod.stockQuantity)} ${prod.unit}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (prod.stockQuantity <= prod.minStockLevel) LossRed else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                if (inInvoiceQty > 0.0) {
+                                                    Text(
+                                                        "مضاف بالفاتورة: ${Formatters.formatNumber(inInvoiceQty)} ${prod.unit}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = ProfitGreen,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                            }
+                                            Column(horizontalAlignment = Alignment.End) {
+                                                Text(
+                                                    Formatters.formatCompactMoney(unitPrice, currency),
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = EmeraldPrimary
+                                                )
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = EmeraldDeep
+                                                ) {
+                                                    Text(
+                                                        "+ إضافة",
+                                                        color = Color.White,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Unified Added Invoice Items List (Directly inside the Search card!)
+                    if (draftItems.isEmpty() && searchProductQuery.isBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                "ابدأ بكتابة أي حرف من اسم الصنف في مربع البحث أعلاه لتظهر النتائج فوراً، أو امسح الباركود بالكاميرا.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    } else if (draftItems.isNotEmpty()) {
+                        HorizontalDivider()
+                        draftItems.forEachIndexed { idx, item ->
+                            val linkedProd = item.productId?.let { productMap[it] }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (linkedProd != null) {
+                                    ProductThumbnail(
+                                        imagePath1 = linkedProd.imagePath1,
+                                        imagePath2 = linkedProd.imagePath2,
+                                        productName = linkedProd.name,
+                                        size = 40.dp
+                                    )
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable { editingPriceIndex = idx }
+                                ) {
+                                    Text(
+                                        item.productName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        "${Formatters.formatMoney(item.unitPrice, currency)} / ${item.unit} (اضغط لتعديل السعر)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = {
+                                            if (item.quantity > 1.0) {
+                                                draftItems[idx] = item.copy(quantity = AccountingCalculator.round2(item.quantity - 1.0))
+                                            } else {
+                                                draftItems.removeAt(idx)
+                                            }
+                                        },
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Icon(Icons.Default.RemoveCircleOutline, contentDescription = "إنقاص", tint = GoldAccent, modifier = Modifier.size(20.dp))
+                                    }
+                                    Text(Formatters.formatNumber(item.quantity), fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 3.dp))
+                                    IconButton(
+                                        onClick = {
+                                            draftItems[idx] = item.copy(quantity = AccountingCalculator.round2(item.quantity + 1.0))
+                                        },
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Icon(Icons.Default.AddCircleOutline, contentDescription = "زيادة", tint = ProfitGreen, modifier = Modifier.size(20.dp))
+                                    }
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        Formatters.formatCompactMoney(item.quantity * item.unitPrice, currency),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = EmeraldPrimary
+                                    )
+                                }
+                                IconButton(onClick = { draftItems.removeAt(idx) }, modifier = Modifier.size(26.dp)) {
+                                    Icon(Icons.Default.Delete, contentDescription = "حذف", tint = LossRed, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                            if (idx < draftItems.lastIndex) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            }
                         }
                     }
                 }
             }
 
-            // Party & Currency
+            // Party & Direct WhatsApp Link Preview
             DropdownPickerField(
                 label = if (isSale) "العميل (اختياري للنقدي)" else "المستورد / المورد (اختياري للنقدي)",
                 selectedText = selectedContact?.let { "${it.name} (${ContactType.labelAr(it.type)})" }
@@ -482,6 +772,41 @@ fun CreateInvoiceScreen(
                 },
                 onSelect = { selectedContact = it }
             )
+
+            selectedContact?.let { c ->
+                val wa = WhatsAppHelper.buildWhatsAppUrl(c.phone)
+                if (wa.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = InvoiceWhatsAppGreen.copy(alpha = 0.12f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                if (!WhatsAppHelper.openWhatsAppChat(context, c.phone)) {
+                                    viewModel.emitMessage("تعذر فتح تطبيق واتساب")
+                                }
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, tint = InvoiceWhatsAppGreen, modifier = Modifier.size(16.dp))
+                            Text(
+                                "واتساب ${c.name}: $wa",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = InvoiceWhatsAppGreen,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = InvoiceWhatsAppGreen, modifier = Modifier.size(15.dp))
+                        }
+                    }
+                }
+            }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 DropdownPickerField(
@@ -504,88 +829,6 @@ fun CreateInvoiceScreen(
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
-            }
-
-            // Items Section with +/- Quick Quantity Steppers
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("سلة الأصناف (${draftItems.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        FilledTonalButton(onClick = { showAddItemDialog = true }) {
-                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("اختيار يدوي")
-                        }
-                    }
-                    if (draftItems.isEmpty()) {
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            "امسح باركود أي منتج بالأعلى أو اضغط \"اختيار يدوي\" لإضافة الأصناف.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        Spacer(Modifier.height(8.dp))
-                        draftItems.forEachIndexed { idx, item ->
-                            HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(item.productName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                    Text(
-                                        "${Formatters.formatNumber(item.quantity)} ${item.unit} × ${Formatters.formatMoney(item.unitPrice, currency)}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    IconButton(
-                                        onClick = {
-                                            if (item.quantity > 1.0) {
-                                                draftItems[idx] = item.copy(quantity = AccountingCalculator.round2(item.quantity - 1.0))
-                                            } else {
-                                                draftItems.removeAt(idx)
-                                            }
-                                        },
-                                        modifier = Modifier.size(30.dp)
-                                    ) {
-                                        Icon(Icons.Default.RemoveCircleOutline, contentDescription = "إنقاص", tint = GoldAccent, modifier = Modifier.size(20.dp))
-                                    }
-                                    Text(Formatters.formatNumber(item.quantity), fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 4.dp))
-                                    IconButton(
-                                        onClick = {
-                                            draftItems[idx] = item.copy(quantity = AccountingCalculator.round2(item.quantity + 1.0))
-                                        },
-                                        modifier = Modifier.size(30.dp)
-                                    ) {
-                                        Icon(Icons.Default.AddCircleOutline, contentDescription = "زيادة", tint = ProfitGreen, modifier = Modifier.size(20.dp))
-                                    }
-                                }
-                                Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(start = 6.dp)) {
-                                    Text(
-                                        Formatters.formatCompactMoney(item.quantity * item.unitPrice, currency),
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = EmeraldPrimary
-                                    )
-                                }
-                                IconButton(onClick = { draftItems.removeAt(idx) }, modifier = Modifier.size(30.dp)) {
-                                    Icon(Icons.Default.Delete, contentDescription = "حذف", tint = LossRed, modifier = Modifier.size(18.dp))
-                                }
-                            }
-                        }
-                    }
-                }
             }
 
             // Discount & Tax
@@ -735,7 +978,7 @@ fun CreateInvoiceScreen(
                         installmentCount = if (enableInstallments && previewCalc.remainingAmount > 0.01) (installmentCountText.toIntOrNull() ?: 0) else 0,
                         installmentIntervalDays = dueDays,
                         priceTier = priceTier,
-                        onSuccess = { onDismiss() }
+                        onSuccess = { newId -> onInvoiceCreated(newId) }
                     )
                 },
                 enabled = draftItems.isNotEmpty(),
@@ -747,13 +990,13 @@ fun CreateInvoiceScreen(
             ) {
                 Icon(Icons.Default.CheckCircle, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text("حفظ وترحيل الفاتورة", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("حفظ وترحيل للطباعة والمشاركة", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             }
         }
     }
 
     if (showBarcodeScanner) {
-        com.almizan.accounting.ui.components.BarcodeScannerDialog(
+        BarcodeScannerDialog(
             title = if (isSale) "مسح الباركود للبيع السريع (${PriceTier.labelAr(priceTier)})" else "مسح باركود المشتريات",
             continuousMode = true,
             lastFeedbackText = lastScanFeedback,
@@ -762,20 +1005,60 @@ fun CreateInvoiceScreen(
         )
     }
 
-    if (showAddItemDialog) {
-        AddInvoiceItemDialog(
-            products = state.products,
-            isSale = isSale,
-            priceTier = priceTier,
-            invoiceCurrency = currency,
-            baseCurrency = state.settings.baseCurrency,
-            exchangeRate = exchangeRate,
-            onDismiss = { showAddItemDialog = false },
-            onAdd = {
-                draftItems.add(it)
-                showAddItemDialog = false
-            }
+    if (showCustomLineDialog) {
+        var customName by remember { mutableStateOf("") }
+        var customQty by remember { mutableStateOf("1") }
+        var customPrice by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showCustomLineDialog = false },
+            title = { Text("إضافة بند حر / خدمة", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = customName, onValueChange = { customName = it }, label = { Text("وصف البند / الخدمة *") }, singleLine = true)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = customQty, onValueChange = { customQty = it }, label = { Text("الكمية") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = customPrice, onValueChange = { customPrice = it }, label = { Text("السعر ($currency)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f))
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val nm = customName.trim().ifBlank { return@Button }
+                    val q = customQty.toDoubleOrNull()?.takeIf { it > 0 } ?: 1.0
+                    val pr = customPrice.toDoubleOrNull()?.takeIf { it >= 0 } ?: 0.0
+                    draftItems.add(0, InvoiceDraftItem(productId = null, productName = nm, unit = "خدمة", quantity = q, unitPrice = pr, costPriceBase = 0.0))
+                    showCustomLineDialog = false
+                }) { Text("إضافة") }
+            },
+            dismissButton = { TextButton(onClick = { showCustomLineDialog = false }) { Text("إلغاء") } }
         )
+    }
+
+    editingPriceIndex?.let { idx ->
+        val current = draftItems.getOrNull(idx)
+        if (current != null) {
+            var qTxt by remember(idx) { mutableStateOf(Formatters.formatNumber(current.quantity).replace(",", "")) }
+            var pTxt by remember(idx) { mutableStateOf(Formatters.formatNumber(current.unitPrice).replace(",", "")) }
+            AlertDialog(
+                onDismissRequest = { editingPriceIndex = null },
+                title = { Text("تعديل كمية وسعر: ${current.productName}", fontWeight = FontWeight.Bold) },
+                text = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = qTxt, onValueChange = { qTxt = it }, label = { Text("الكمية") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = pTxt, onValueChange = { pTxt = it }, label = { Text("السعر ($currency)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f))
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        val nq = qTxt.toDoubleOrNull()?.takeIf { it > 0 } ?: current.quantity
+                        val np = pTxt.toDoubleOrNull()?.takeIf { it >= 0 } ?: current.unitPrice
+                        draftItems[idx] = current.copy(quantity = nq, unitPrice = np)
+                        editingPriceIndex = null
+                    }) { Text("تحديث") }
+                },
+                dismissButton = { TextButton(onClick = { editingPriceIndex = null }) { Text("إلغاء") } }
+            )
+        }
     }
 }
 
@@ -785,104 +1068,6 @@ private fun SummaryRowLight(label: String, value: String, bold: Boolean = false)
         Text(label, color = Color(0xFFCCFBF1), style = if (bold) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodySmall)
         Text(value, color = Color.White, style = if (bold) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium, fontWeight = if (bold) FontWeight.Bold else FontWeight.SemiBold)
     }
-}
-
-@Composable
-private fun AddInvoiceItemDialog(
-    products: List<ProductEntity>,
-    isSale: Boolean,
-    priceTier: String,
-    invoiceCurrency: String,
-    baseCurrency: String,
-    exchangeRate: Double,
-    onDismiss: () -> Unit,
-    onAdd: (InvoiceDraftItem) -> Unit
-) {
-    var selectedProduct by remember { mutableStateOf<ProductEntity?>(products.firstOrNull()) }
-    var customName by remember { mutableStateOf("") }
-    var qtyText by remember { mutableStateOf("1") }
-
-    fun defaultPriceFor(p: ProductEntity?): String {
-        if (p == null) return "0"
-        val basePrice = when {
-            !isSale -> p.purchasePrice
-            priceTier == PriceTier.WHOLESALE -> if (p.wholesalePrice > 0.0) p.wholesalePrice else p.salePrice
-            else -> p.salePrice
-        }
-        val converted = AccountingCalculator.fromBaseCurrency(basePrice, invoiceCurrency, baseCurrency, exchangeRate)
-        return Formatters.formatNumber(converted).replace(",", "")
-    }
-
-    var priceText by remember(selectedProduct, priceTier) { mutableStateOf(defaultPriceFor(selectedProduct)) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("إضافة صنف (${if (isSale) PriceTier.labelAr(priceTier) else "شراء"})", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (products.isNotEmpty()) {
-                    DropdownPickerField(
-                        label = "اختر من المخزون",
-                        selectedText = selectedProduct?.let { "${it.name} (متوفر: ${Formatters.formatNumber(it.stockQuantity)})" } ?: "صنف يدوي / خدمة",
-                        options = products + listOf<ProductEntity?>(null),
-                        itemLabel = { p ->
-                            p?.let { "${it.name} [${it.sku}] — رصيد: ${Formatters.formatNumber(it.stockQuantity)}" } ?: "صنف يدوي / خدمة غير مخزنية"
-                        },
-                        onSelect = {
-                            selectedProduct = it
-                            priceText = defaultPriceFor(it)
-                        }
-                    )
-                }
-                if (selectedProduct == null) {
-                    OutlinedTextField(
-                        value = customName,
-                        onValueChange = { customName = it },
-                        label = { Text("اسم الصنف أو الخدمة") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = qtyText,
-                        onValueChange = { qtyText = it },
-                        label = { Text("الكمية") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = priceText,
-                        onValueChange = { priceText = it },
-                        label = { Text("السعر ($invoiceCurrency)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(onClick = {
-                val qty = qtyText.toDoubleOrNull()?.takeIf { it > 0 } ?: return@Button
-                val price = priceText.toDoubleOrNull()?.takeIf { it >= 0 } ?: return@Button
-                val p = selectedProduct
-                val name = p?.name ?: customName.trim().ifBlank { return@Button }
-                onAdd(
-                    InvoiceDraftItem(
-                        productId = p?.id,
-                        productName = name,
-                        unit = p?.unit ?: "قطعة",
-                        quantity = qty,
-                        unitPrice = price,
-                        costPriceBase = p?.purchasePrice ?: 0.0
-                    )
-                )
-            }) { Text("إضافة") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } }
-    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -897,13 +1082,60 @@ fun InvoiceDetailScreen(
     val context = LocalContext.current
     var showPayDialog by remember { mutableStateOf(false) }
     var showVoidConfirm by remember { mutableStateOf(false) }
-    var barcodeItemProduct by remember { mutableStateOf<Pair<ProductEntity, Int>?>(null) }
     val canVoid = UserRole.canVoidOrDelete(state.activeUser?.role ?: UserRole.ADMIN)
+
+    val customerContact = remember(invoice.contactId, state.contacts) {
+        invoice.contactId?.let { cid -> state.contacts.find { it.id == cid } }
+    }
+    val customerWaUrl = remember(customerContact?.phone) {
+        WhatsAppHelper.buildWhatsAppUrl(customerContact?.phone ?: "")
+    }
+    val bridgeMono = state.settings.bridgeMonochromeOnly
+
+    fun triggerBridgePrint() {
+        runCatching {
+            val pdf = PdfExporter.exportInvoicePdf(
+                context = context,
+                settings = state.settings,
+                invoice = invoice,
+                items = items,
+                monochrome = bridgeMono
+            )
+            viewModel.printPdfA4ViaBridge(pdf, "${InvoiceType.labelAr(invoice.type)} ${invoice.invoiceNumber}")
+        }.onFailure { viewModel.emitMessage("تعذر تجهيز الفاتورة للطباعة: ${it.message}") }
+    }
+
+    fun triggerShareColorPdf() {
+        runCatching {
+            val pdf = PdfExporter.exportInvoicePdf(
+                context = context,
+                settings = state.settings,
+                invoice = invoice,
+                items = items,
+                monochrome = false
+            )
+            ShareHelper.shareFile(context, pdf, "application/pdf", "مشاركة الفاتورة PDF ملوّن")
+        }.onFailure { viewModel.emitMessage("تعذر تصدير PDF: ${it.message}") }
+    }
+
+    fun triggerShareAsImage() {
+        runCatching {
+            val pdf = PdfExporter.exportInvoicePdf(
+                context = context,
+                settings = state.settings,
+                invoice = invoice,
+                items = items,
+                monochrome = false
+            )
+            val png = PdfExporter.renderPdfToShareablePng(context, pdf)
+            ShareHelper.shareFile(context, png, "image/png", "مشاركة الفاتورة كصورة")
+        }.onFailure { viewModel.emitMessage("تعذر إنشاء صورة الفاتورة: ${it.message}") }
+    }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("تفاصيل ${invoice.invoiceNumber}", fontWeight = FontWeight.Bold) },
+                title = { Text("فاتورة ${invoice.invoiceNumber}", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع") }
                 },
@@ -914,21 +1146,14 @@ fun InvoiceDetailScreen(
                     actionIconContentColor = Color.White
                 ),
                 actions = {
-                    IconButton(onClick = {
-                        runCatching {
-                            val pdf = PdfExporter.exportInvoicePdf(context, state.settings, invoice, items)
-                            viewModel.printPdfA4ViaBridge(pdf, "${InvoiceType.labelAr(invoice.type)} ${invoice.invoiceNumber}")
-                        }.onFailure { viewModel.emitMessage("تعذر تجهيز الفاتورة للطباعة: ${it.message}") }
-                    }) {
+                    IconButton(onClick = { triggerBridgePrint() }) {
                         Icon(Icons.Default.Print, contentDescription = "طباعة A4 عبر جسر ويندوز")
                     }
-                    IconButton(onClick = {
-                        runCatching {
-                            val pdf = PdfExporter.exportInvoicePdf(context, state.settings, invoice, items)
-                            ShareHelper.shareFile(context, pdf, "application/pdf", "مشاركة فاتورة PDF")
-                        }.onFailure { viewModel.emitMessage("تعذر تصدير PDF: ${it.message}") }
-                    }) {
-                        Icon(Icons.Default.PictureAsPdf, contentDescription = "تصدير PDF")
+                    IconButton(onClick = { triggerShareAsImage() }) {
+                        Icon(Icons.Default.Image, contentDescription = "مشاركة كصورة")
+                    }
+                    IconButton(onClick = { triggerShareColorPdf() }) {
+                        Icon(Icons.Default.PictureAsPdf, contentDescription = "مشاركة PDF ملوّن")
                     }
                 }
             )
@@ -956,7 +1181,10 @@ fun InvoiceDetailScreen(
                             }
                         )
                     }
-                    Text("الجهة: ${invoice.contactName}", style = MaterialTheme.typography.bodyLarge)
+                    Text("الجهة: ${invoice.contactName}", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                    if (invoice.type == InvoiceType.SALE) {
+                        Text("نظام التسعير: ${PriceTier.labelAr(invoice.priceTier)}", style = MaterialTheme.typography.bodySmall, color = InfoBlue, fontWeight = FontWeight.SemiBold)
+                    }
                     Text("التاريخ: ${Formatters.formatDate(invoice.dateMillis)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (invoice.dueDateMillis != null) {
                         Text("الاستحقاق: ${Formatters.formatDate(invoice.dueDateMillis)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -967,13 +1195,18 @@ fun InvoiceDetailScreen(
                 }
             }
 
+            // Invoice Items Card (Clean — Barcode sticker printing removed as requested!)
             Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Text("بنود الفاتورة (اضغط أيقونة الباركود لطباعة ملصق TSPL)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text("بنود الفاتورة (${items.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(8.dp))
                     items.forEach { item ->
                         HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(item.productName, fontWeight = FontWeight.SemiBold)
                                 Text(
@@ -982,87 +1215,129 @@ fun InvoiceDetailScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            Text(Formatters.formatMoney(item.lineTotal, invoice.currency), fontWeight = FontWeight.Bold)
-                            IconButton(
-                                onClick = {
-                                    val existingProd = item.productId?.let { pid -> state.products.find { it.id == pid } }
-                                    val resolved = existingProd ?: ProductEntity(
-                                        id = item.id,
-                                        sku = "ITM-${item.id}",
-                                        name = item.productName,
-                                        unit = item.unit,
-                                        salePrice = AccountingCalculator.toBaseCurrency(item.unitPrice, invoice.currency, state.settings.baseCurrency, invoice.exchangeRate)
-                                    )
-                                    barcodeItemProduct = resolved to item.quantity.toInt().coerceIn(1, 50)
-                                }
-                            ) {
-                                Icon(Icons.Default.QrCode2, contentDescription = "ملصق باركود TSPL", tint = EmeraldPrimary)
-                            }
+                            Text(Formatters.formatMoney(item.lineTotal, invoice.currency), fontWeight = FontWeight.Bold, color = EmeraldPrimary)
                         }
                     }
                     HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
                     DetailAmountRow("المجموع الفرعي", Formatters.formatMoney(invoice.subtotal, invoice.currency))
-                    DetailAmountRow("الخصم", Formatters.formatMoney(invoice.discountAmount, invoice.currency))
-                    DetailAmountRow("الضريبة", Formatters.formatMoney(invoice.taxAmount, invoice.currency))
+                    if (invoice.discountAmount > 0.0) {
+                        DetailAmountRow("الخصم", Formatters.formatMoney(invoice.discountAmount, invoice.currency))
+                    }
+                    if (invoice.taxAmount > 0.0) {
+                        DetailAmountRow("الضريبة", Formatters.formatMoney(invoice.taxAmount, invoice.currency))
+                    }
                     DetailAmountRow("الصافي الإجمالي", Formatters.formatMoney(invoice.totalAmount, invoice.currency), bold = true)
                     DetailAmountRow("المدفوع", Formatters.formatMoney(invoice.paidAmount, invoice.currency), valueColor = ProfitGreen)
                     DetailAmountRow("المتبقي", Formatters.formatMoney(invoice.remainingAmount, invoice.currency), valueColor = if (invoice.remainingAmount > 0.01) LossRed else ProfitGreen, bold = true)
                 }
             }
 
-            // Action Buttons (Print A4 Bridge + PDF + Payment)
+            // Action 1: Print A4 via Windows 7 Bridge (B&W laser-optimized high-res PDF!)
             Button(
-                onClick = {
-                    runCatching {
-                        val pdf = PdfExporter.exportInvoicePdf(context, state.settings, invoice, items)
-                        viewModel.printPdfA4ViaBridge(pdf, "${InvoiceType.labelAr(invoice.type)} ${invoice.invoiceNumber}")
-                    }.onFailure { viewModel.emitMessage("تعذر تجهيز الطباعة A4: ${it.message}") }
-                },
-                modifier = Modifier.fillMaxWidth().height(48.dp),
-                shape = RoundedCornerShape(12.dp),
+                onClick = { triggerBridgePrint() },
+                modifier = Modifier.fillMaxWidth().height(50.dp),
+                shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = InfoBlue)
             ) {
                 Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("طباعة A4 فورية (عبر جسر ويندوز 7)", fontWeight = FontWeight.Bold)
+                Text(
+                    if (bridgeMono) "طباعة A4 عبر الجسر (أبيض وأسود • ${state.settings.bridgePrintDpi} DPI)"
+                    else "طباعة A4 عبر الجسر (ملوّن • ${state.settings.bridgePrintDpi} DPI)",
+                    fontWeight = FontWeight.Bold
+                )
             }
 
+            // Action 2: Fast Share as Color Image (PNG) + Share as Color PDF
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
-                    onClick = {
-                        runCatching {
-                            val pdf = PdfExporter.exportInvoicePdf(context, state.settings, invoice, items)
-                            ShareHelper.shareFile(context, pdf, "application/pdf", "مشاركة الفاتورة PDF")
-                        }.onFailure { viewModel.emitMessage("تعذر تصدير PDF: ${it.message}") }
-                    },
-                    modifier = Modifier.weight(1f),
+                    onClick = { triggerShareAsImage() },
+                    modifier = Modifier.weight(1f).height(46.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = GoldAccent, contentColor = Color(0xFF0F172A))
+                ) {
+                    Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("مشاركة كصورة", fontWeight = FontWeight.Bold)
+                }
+                Button(
+                    onClick = { triggerShareColorPdf() },
+                    modifier = Modifier.weight(1f).height(46.dp),
+                    shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = EmeraldDeep)
                 ) {
                     Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("مشاركة PDF")
+                    Text("PDF ملوّن", fontWeight = FontWeight.Bold)
                 }
-                if (invoice.remainingAmount > 0.01 && invoice.status != InvoiceStatus.VOID) {
-                    Button(
-                        onClick = { showPayDialog = true },
-                        modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.buttonColors(containerColor = ProfitGreen)
-                    ) {
-                        Icon(Icons.Default.Payment, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("تسديد دفعة")
+            }
+
+            // Action 3: Direct WhatsApp Customer Chat + Send Invoice Image via WhatsApp!
+            if (customerContact != null && customerWaUrl.isNotBlank()) {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = InvoiceWhatsAppGreen.copy(alpha = 0.10f))
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, tint = InvoiceWhatsAppGreen)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("واتساب العميل المباشر (${customerContact.name})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = InvoiceWhatsAppGreen)
+                                Text(customerWaUrl, style = MaterialTheme.typography.labelSmall, color = InvoiceWhatsAppGreen, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    runCatching {
+                                        val pdf = PdfExporter.exportInvoicePdf(context, state.settings, invoice, items, monochrome = false)
+                                        val png = PdfExporter.renderPdfToShareablePng(context, pdf)
+                                        WhatsAppHelper.shareImageToWhatsApp(
+                                            context = context,
+                                            imageFile = png,
+                                            rawPhone = customerContact.phone,
+                                            caption = "فاتورة رقم ${invoice.invoiceNumber} — الإجمالي: ${Formatters.formatMoney(invoice.totalAmount, invoice.currency)} (${state.settings.companyName})"
+                                        )
+                                    }.onFailure { viewModel.emitMessage("تعذر إرسال صورة الفاتورة: ${it.message}") }
+                                },
+                                modifier = Modifier.weight(1.25f),
+                                colors = ButtonDefaults.buttonColors(containerColor = InvoiceWhatsAppGreen)
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("إرسال صورة الفاتورة", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val ok = WhatsAppHelper.openWhatsAppChat(
+                                        context,
+                                        customerContact.phone,
+                                        "السلام عليكم ${customerContact.name}، مرفق لكم فاتورة رقم ${invoice.invoiceNumber} بقيمة ${Formatters.formatMoney(invoice.totalAmount, invoice.currency)}."
+                                    )
+                                    if (!ok) viewModel.emitMessage("تعذر فتح تطبيق واتساب")
+                                },
+                                modifier = Modifier.weight(0.95f)
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = InvoiceWhatsAppGreen, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("فتح المحادثة", style = MaterialTheme.typography.labelMedium, color = InvoiceWhatsAppGreen, fontWeight = FontWeight.Bold)
+                            }
+                        }
                     }
                 }
             }
 
-            barcodeItemProduct?.let { (prod, qty) ->
-                com.almizan.accounting.ui.components.BarcodePrintDialog(
-                    product = prod,
-                    settings = state.settings,
-                    initialCopies = qty,
-                    onDismiss = { barcodeItemProduct = null },
-                    onMessage = { viewModel.emitMessage(it) }
-                )
+            if (invoice.remainingAmount > 0.01 && invoice.status != InvoiceStatus.VOID) {
+                Button(
+                    onClick = { showPayDialog = true },
+                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = ProfitGreen)
+                ) {
+                    Icon(Icons.Default.Payment, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("تسديد دفعة على الفاتورة", fontWeight = FontWeight.Bold)
+                }
             }
 
             if (canVoid && invoice.status != InvoiceStatus.VOID) {

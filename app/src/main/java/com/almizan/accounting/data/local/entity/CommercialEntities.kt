@@ -128,6 +128,8 @@ data class ProductEntity(
     val importCostUsd: Double = 0.0,  // سعر الاستيراد المرجعي بالدولار (اختياري)
     val stockQuantity: Double = 0.0,
     val minStockLevel: Double = 5.0,
+    val imagePath1: String = "",      // صورة المنتج الرئيسية
+    val imagePath2: String = "",      // صورة المنتج الإضافية
     val isActive: Boolean = true,
     val createdAt: Long = System.currentTimeMillis()
 )

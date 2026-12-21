@@ -39,7 +39,14 @@ bool printA4PngPages(
     const std::string& docTitleUtf8,
     const std::vector<std::vector<uint8_t>>& pngPages,
     int copies,
+    bool monochrome,
     std::string& outError
+);
+
+bool saveArchivedPdf(
+    const std::string& docTitleUtf8,
+    const std::vector<uint8_t>& pdfBytes,
+    std::string& outSavedPathUtf8
 );
 
 bool printTestA4Page(

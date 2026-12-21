@@ -9,6 +9,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -18,6 +20,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.almizan.accounting.data.local.entity.ContactEntity
 import com.almizan.accounting.data.local.entity.ContactType
@@ -30,6 +33,9 @@ import com.almizan.accounting.util.CsvExporter
 import com.almizan.accounting.util.Formatters
 import com.almizan.accounting.util.PdfExporter
 import com.almizan.accounting.util.ShareHelper
+import com.almizan.accounting.util.WhatsAppHelper
+
+private val WhatsAppGreen = Color(0xFF16A34A)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -39,6 +45,7 @@ fun ContactsScreen(
     initialTab: Int = 0, // 0 = Customers, 1 = Importers, 2 = Suppliers
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
     var selectedTab by remember(initialTab) { mutableStateOf(initialTab.coerceIn(0, 2)) }
     var search by remember { mutableStateOf("") }
     var editingContact by remember { mutableStateOf<ContactEntity?>(null) }
@@ -163,7 +170,7 @@ fun ContactsScreen(
                             subtitle = if (selectedTab == 1) {
                                 "أضف المستوردين الذين تستورد البضاعة منهم لاختيارهم مباشرة عند إضافة المنتجات ومعرفة أسعار كل مستورد."
                             } else {
-                                "أضف بيانات العملاء والموردين لمتابعة كشوفات الحساب والذمم والحدود الائتمانية."
+                                "أضف بيانات العملاء والموردين مع رابط محادثة واتساب مباشر لمتابعة كشوفات الحساب وإرسال صور الفواتير."
                             },
                             actionLabel = when (selectedTab) {
                                 0 -> "إضافة عميل"
@@ -178,6 +185,7 @@ fun ContactsScreen(
                     val linkedProductsCount = if (ContactType.isVendor(contact.type)) {
                         state.products.count { it.importerId == contact.id }
                     } else 0
+                    val waUrl = remember(contact.phone) { WhatsAppHelper.buildWhatsAppUrl(contact.phone) }
 
                     Card(
                         modifier = Modifier
@@ -187,52 +195,91 @@ fun ContactsScreen(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(14.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(contact.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                    if (contact.type == ContactType.IMPORTER) {
-                                        StatusBadge("مستورد", InfoBlue)
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(contact.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                        if (contact.type == ContactType.IMPORTER) {
+                                            StatusBadge("مستورد", InfoBlue)
+                                        }
+                                    }
+                                    if (contact.phone.isNotBlank() || contact.address.isNotBlank()) {
+                                        Text(
+                                            listOf(contact.phone, contact.address).filter { it.isNotBlank() }.joinToString(" • "),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (linkedProductsCount > 0) {
+                                        Spacer(Modifier.height(3.dp))
+                                        Text(
+                                            "عدد البضائع المرتبطة: $linkedProductsCount منتج (اضغط لعرض الأسعار والكشف)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = EmeraldPrimary,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    if (contact.creditLimit > 0 && contact.balanceBase > contact.creditLimit) {
+                                        Spacer(Modifier.height(4.dp))
+                                        StatusBadge("تجاوز حد الائتمان!", LossRed)
                                     }
                                 }
-                                if (contact.phone.isNotBlank() || contact.address.isNotBlank()) {
+                                Column(horizontalAlignment = Alignment.End) {
                                     Text(
-                                        listOf(contact.phone, contact.address).filter { it.isNotBlank() }.joinToString(" • "),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        Formatters.formatMoney(contact.balanceBase, baseCur),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (contact.balanceBase > 0.01) LossRed else ProfitGreen
                                     )
-                                }
-                                if (linkedProductsCount > 0) {
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        "عدد البضائع المرتبطة: $linkedProductsCount منتج (اضغط لعرض الأسعار والكشف)",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = EmeraldPrimary,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                                if (contact.creditLimit > 0 && contact.balanceBase > contact.creditLimit) {
-                                    Spacer(Modifier.height(4.dp))
-                                    StatusBadge("تجاوز حد الائتمان!", LossRed)
+                                    Row {
+                                        IconButton(onClick = { editingContact = contact }, modifier = Modifier.size(32.dp)) {
+                                            Icon(Icons.Default.Edit, contentDescription = "تعديل", tint = InfoBlue, modifier = Modifier.size(18.dp))
+                                        }
+                                        IconButton(onClick = { viewingContactId = contact.id }, modifier = Modifier.size(32.dp)) {
+                                            Icon(Icons.Default.Description, contentDescription = "كشف حساب", tint = EmeraldPrimary, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
                                 }
                             }
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text(
-                                    Formatters.formatMoney(contact.balanceBase, baseCur),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (contact.balanceBase > 0.01) LossRed else ProfitGreen
-                                )
-                                Row {
-                                    IconButton(onClick = { editingContact = contact }, modifier = Modifier.size(32.dp)) {
-                                        Icon(Icons.Default.Edit, contentDescription = "تعديل", tint = InfoBlue, modifier = Modifier.size(18.dp))
-                                    }
-                                    IconButton(onClick = { viewingContactId = contact.id }, modifier = Modifier.size(32.dp)) {
-                                        Icon(Icons.Default.Description, contentDescription = "كشف حساب", tint = EmeraldPrimary, modifier = Modifier.size(18.dp))
+
+                            // Direct WhatsApp Chat Link Strip
+                            if (waUrl.isNotBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = WhatsAppGreen.copy(alpha = 0.11f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            val ok = WhatsAppHelper.openWhatsAppChat(
+                                                context,
+                                                contact.phone,
+                                                "السلام عليكم ${contact.name}، تحية من ${state.settings.companyName}"
+                                            )
+                                            if (!ok) viewModel.emitMessage("تعذر فتح واتساب على هذا الجهاز")
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
+                                            Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, tint = WhatsAppGreen, modifier = Modifier.size(16.dp))
+                                            Text(
+                                                "محادثة واتساب مباشرة: $waUrl",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = WhatsAppGreen,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "فتح", tint = WhatsAppGreen, modifier = Modifier.size(15.dp))
                                     }
                                 }
                             }
@@ -248,6 +295,7 @@ fun ContactsScreen(
         ContactEditorDialog(
             existing = editingContact,
             defaultType = currentType,
+            companyName = state.settings.companyName,
             onDismiss = {
                 showAddDialog = false
                 editingContact = null
@@ -257,7 +305,8 @@ fun ContactsScreen(
                     showAddDialog = false
                     editingContact = null
                 }
-            }
+            },
+            onMessage = { viewModel.emitMessage(it) }
         )
     }
 }
@@ -280,6 +329,7 @@ private fun ContactStatementScreen(
         } else emptyList()
     }
     val baseCur = state.settings.baseCurrency
+    val waUrl = remember(contact.phone) { WhatsAppHelper.buildWhatsAppUrl(contact.phone) }
 
     Scaffold(
         topBar = {
@@ -295,7 +345,13 @@ private fun ContactStatementScreen(
                 actions = {
                     IconButton(onClick = {
                         runCatching {
-                            val pdf = PdfExporter.exportContactStatementPdf(context, state.settings, contact, rows)
+                            val pdf = PdfExporter.exportContactStatementPdf(
+                                context,
+                                state.settings,
+                                contact,
+                                rows,
+                                monochrome = state.settings.bridgeMonochromeOnly
+                            )
                             viewModel.printPdfA4ViaBridge(pdf, "كشف حساب ${contact.name}")
                         }.onFailure { viewModel.emitMessage("تعذر تجهيز كشف الحساب للطباعة: ${it.message}") }
                     }) {
@@ -303,7 +359,7 @@ private fun ContactStatementScreen(
                     }
                     IconButton(onClick = {
                         runCatching {
-                            val pdf = PdfExporter.exportContactStatementPdf(context, state.settings, contact, rows)
+                            val pdf = PdfExporter.exportContactStatementPdf(context, state.settings, contact, rows, monochrome = false)
                             ShareHelper.shareFile(context, pdf, "application/pdf", "مشاركة كشف الحساب PDF")
                         }.onFailure { viewModel.emitMessage("تعذر التصدير: ${it.message}") }
                     }) {
@@ -323,20 +379,64 @@ private fun ContactStatementScreen(
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding).background(MaterialTheme.colorScheme.background)) {
             Surface(color = EmeraldLight, modifier = Modifier.fillMaxWidth()) {
-                Row(modifier = Modifier.padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(ContactType.labelAr(contact.type), style = MaterialTheme.typography.labelMedium, color = EmeraldDeep, fontWeight = FontWeight.Bold)
-                        if (contact.phone.isNotBlank()) Text(contact.phone, style = MaterialTheme.typography.bodySmall, color = EmeraldDeep)
-                        if (contact.address.isNotBlank()) Text(contact.address, style = MaterialTheme.typography.labelSmall, color = EmeraldDeep)
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(ContactType.labelAr(contact.type), style = MaterialTheme.typography.labelMedium, color = EmeraldDeep, fontWeight = FontWeight.Bold)
+                            if (contact.phone.isNotBlank()) Text(contact.phone, style = MaterialTheme.typography.bodySmall, color = EmeraldDeep)
+                            if (contact.address.isNotBlank()) Text(contact.address, style = MaterialTheme.typography.labelSmall, color = EmeraldDeep)
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text("الرصيد المستحق", style = MaterialTheme.typography.labelSmall, color = EmeraldDeep)
+                            Text(
+                                Formatters.formatMoney(contact.balanceBase, baseCur),
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = if (contact.balanceBase > 0.01) LossRed else ProfitGreen
+                            )
+                        }
                     }
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text("الرصيد المستحق", style = MaterialTheme.typography.labelSmall, color = EmeraldDeep)
-                        Text(
-                            Formatters.formatMoney(contact.balanceBase, baseCur),
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = if (contact.balanceBase > 0.01) LossRed else ProfitGreen
-                        )
+
+                    if (waUrl.isNotBlank()) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    val ok = WhatsAppHelper.openWhatsAppChat(
+                                        context,
+                                        contact.phone,
+                                        "السلام عليكم ${contact.name}، تحية من ${state.settings.companyName}. رصيدكم الحالي: ${Formatters.formatMoney(contact.balanceBase, baseCur)}"
+                                    )
+                                    if (!ok) viewModel.emitMessage("تعذر فتح تطبيق واتساب")
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = WhatsAppGreen),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("محادثة واتساب", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching {
+                                        val pdf = PdfExporter.exportContactStatementPdf(context, state.settings, contact, rows, monochrome = false)
+                                        val png = PdfExporter.renderPdfToShareablePng(context, pdf)
+                                        WhatsAppHelper.shareImageToWhatsApp(
+                                            context = context,
+                                            imageFile = png,
+                                            rawPhone = contact.phone,
+                                            caption = "كشف حساب ${contact.name} — ${state.settings.companyName}"
+                                        )
+                                    }.onFailure { viewModel.emitMessage("تعذر تجهيز صورة كشف الحساب: ${it.message}") }
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(16.dp), tint = EmeraldDeep)
+                                Spacer(Modifier.width(5.dp))
+                                Text("إرسال صورة الكشف", style = MaterialTheme.typography.labelMedium, color = EmeraldDeep, fontWeight = FontWeight.Bold)
+                            }
+                        }
                     }
                 }
             }
@@ -411,14 +511,19 @@ private fun ContactStatementScreen(
 private fun ContactEditorDialog(
     existing: ContactEntity?,
     defaultType: String,
+    companyName: String,
     onDismiss: () -> Unit,
-    onSave: (ContactEntity) -> Unit
+    onSave: (ContactEntity) -> Unit,
+    onMessage: (String) -> Unit
 ) {
+    val context = LocalContext.current
     var name by remember { mutableStateOf(existing?.name ?: "") }
     var phone by remember { mutableStateOf(existing?.phone ?: "") }
     var address by remember { mutableStateOf(existing?.address ?: "") }
     var creditLimit by remember { mutableStateOf(existing?.creditLimit?.let { if (it > 0) Formatters.formatNumber(it).replace(",", "") else "" } ?: "") }
     var notes by remember { mutableStateOf(existing?.notes ?: "") }
+
+    val previewWaUrl = remember(phone) { WhatsAppHelper.buildWhatsAppUrl(phone) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -426,7 +531,45 @@ private fun ContactEditorDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("الاسم الكامل / الشركة *") }, singleLine = true)
-                OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("رقم الهاتف / واتساب") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone), singleLine = true)
+                OutlinedTextField(
+                    value = phone,
+                    onValueChange = { phone = it },
+                    label = { Text("رقم الهاتف / واتساب (مثال: 07701234567)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    singleLine = true
+                )
+
+                // Instant WhatsApp Direct Link Preview as user enters phone!
+                if (previewWaUrl.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = WhatsAppGreen.copy(alpha = 0.12f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                val ok = WhatsAppHelper.openWhatsAppChat(
+                                    context,
+                                    phone,
+                                    "السلام عليكم ${name.ifBlank { "" }}، تحية من $companyName"
+                                )
+                                if (!ok) onMessage("تعذر فتح واتساب على هذا الجهاز")
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, tint = WhatsAppGreen, modifier = Modifier.size(18.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("رابط محادثة واتساب المباشر:", style = MaterialTheme.typography.labelSmall, color = WhatsAppGreen, fontWeight = FontWeight.Bold)
+                                Text(previewWaUrl, style = MaterialTheme.typography.labelSmall, color = WhatsAppGreen, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "تجربة الرابط", tint = WhatsAppGreen, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = address,
                     onValueChange = { address = it },

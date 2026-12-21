@@ -24,7 +24,7 @@ import com.almizan.accounting.data.local.entity.*
         CompanySettingsEntity::class,
         UserEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -69,13 +69,33 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE products ADD COLUMN imagePath1 TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE products ADD COLUMN imagePath2 TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE company_settings ADD COLUMN bridgeMonochromeOnly INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE company_settings ADD COLUMN bridgePrintDpi INTEGER NOT NULL DEFAULT 300")
+                db.execSQL("ALTER TABLE company_settings ADD COLUMN bridgeArchivePdf INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE company_settings ADD COLUMN invoiceTitleSale TEXT NOT NULL DEFAULT 'فاتورة مبيعات'")
+                db.execSQL("ALTER TABLE company_settings ADD COLUMN invoiceFontScale REAL NOT NULL DEFAULT 1.0")
+                db.execSQL("ALTER TABLE company_settings ADD COLUMN invoiceMarginPt INTEGER NOT NULL DEFAULT 28")
+                db.execSQL("ALTER TABLE company_settings ADD COLUMN invoiceShowPriceTier INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE company_settings ADD COLUMN invoiceShowItemUnit INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE company_settings ADD COLUMN invoiceShowNotes INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE company_settings ADD COLUMN invoiceShowRemaining INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE company_settings ADD COLUMN invoiceShowSignatureLine INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE company_settings ADD COLUMN invoiceShowTaxNumber INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE company_settings ADD COLUMN invoiceCopiesDefault INTEGER NOT NULL DEFAULT 1")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     "almizan_accounting.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { INSTANCE = it }
             }
         }
     }

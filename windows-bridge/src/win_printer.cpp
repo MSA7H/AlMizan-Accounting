@@ -277,7 +277,52 @@ bool printRawTsplBytes(
     return ok;
 }
 
-static HDC createA4PrinterDC(const std::wstring& printerW, std::vector<uint8_t>& devModeBuf) {
+static std::wstring getExeDirectory() {
+    wchar_t exePath[MAX_PATH] = {0};
+    GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    std::wstring path(exePath);
+    size_t slash = path.find_last_of(L"\\/");
+    if (slash != std::wstring::npos) return path.substr(0, slash + 1);
+    return L"";
+}
+
+bool saveArchivedPdf(
+    const std::string& docTitleUtf8,
+    const std::vector<uint8_t>& pdfBytes,
+    std::string& outSavedPathUtf8
+) {
+    if (pdfBytes.empty()) return false;
+    std::wstring dir = getExeDirectory() + L"printed_pdfs";
+    CreateDirectoryW(dir.c_str(), nullptr);
+
+    std::string safe;
+    for (unsigned char c : docTitleUtf8) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+            safe.push_back(static_cast<char>(c));
+        } else if (c == ' ') {
+            safe.push_back('_');
+        }
+    }
+    if (safe.empty()) safe = "AlMizan_Invoice";
+    if (safe.size() > 48) safe.resize(48);
+
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    char ts[32];
+    snprintf(ts, sizeof(ts), "_%04d%02d%02d_%02d%02d%02d.pdf", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    std::wstring fullPath = dir + L"\\" + utf8ToWide(safe + ts);
+
+    HANDLE hf = CreateFileW(fullPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    BOOL ok = WriteFile(hf, pdfBytes.data(), static_cast<DWORD>(pdfBytes.size()), &written, nullptr);
+    CloseHandle(hf);
+    if (!ok || written != pdfBytes.size()) return false;
+    outSavedPathUtf8 = wideToUtf8(fullPath);
+    return true;
+}
+
+static HDC createA4PrinterDC(const std::wstring& printerW, bool monochrome, std::vector<uint8_t>& devModeBuf) {
     HANDLE hPrinter = nullptr;
     DEVMODEW* pDevMode = nullptr;
     if (OpenPrinterW(const_cast<LPWSTR>(printerW.c_str()), &hPrinter, nullptr)) {
@@ -286,9 +331,10 @@ static HDC createA4PrinterDC(const std::wstring& printerW, std::vector<uint8_t>&
             devModeBuf.resize(static_cast<size_t>(dmSize));
             pDevMode = reinterpret_cast<DEVMODEW*>(devModeBuf.data());
             if (DocumentPropertiesW(nullptr, hPrinter, const_cast<LPWSTR>(printerW.c_str()), pDevMode, nullptr, DM_OUT_BUFFER) == IDOK) {
-                pDevMode->dmFields |= DM_PAPERSIZE | DM_ORIENTATION;
+                pDevMode->dmFields |= DM_PAPERSIZE | DM_ORIENTATION | DM_COLOR;
                 pDevMode->dmPaperSize = DMPAPER_A4;
                 pDevMode->dmOrientation = DMORIENT_PORTRAIT;
+                pDevMode->dmColor = monochrome ? DMCOLOR_MONOCHROME : DMCOLOR_COLOR;
                 DocumentPropertiesW(nullptr, hPrinter, const_cast<LPWSTR>(printerW.c_str()), pDevMode, pDevMode, DM_IN_BUFFER | DM_OUT_BUFFER);
             } else {
                 pDevMode = nullptr;
@@ -304,6 +350,7 @@ bool printA4PngPages(
     const std::string& docTitleUtf8,
     const std::vector<std::vector<uint8_t>>& pngPages,
     int copies,
+    bool monochrome,
     std::string& outError
 ) {
     if (pngPages.empty()) {
@@ -320,7 +367,7 @@ bool printA4PngPages(
     std::wstring titleW = utf8ToWide(docTitleUtf8.empty() ? "AlMizan A4 Document" : docTitleUtf8);
 
     std::vector<uint8_t> dmBuf;
-    HDC hdc = createA4PrinterDC(printerW, dmBuf);
+    HDC hdc = createA4PrinterDC(printerW, monochrome, dmBuf);
     if (!hdc) {
         outError = "تعذر الاتصال بطابعة A4: " + target + " (رمز الخطأ " + std::to_string(GetLastError()) + ")";
         return false;
@@ -339,6 +386,18 @@ bool printA4PngPages(
     int pageW = GetDeviceCaps(hdc, HORZRES);
     int pageH = GetDeviceCaps(hdc, VERTRES);
     bool allOk = true;
+
+    Gdiplus::ImageAttributes grayAttr;
+    if (monochrome) {
+        Gdiplus::ColorMatrix grayMatrix = {{
+            {0.299f, 0.299f, 0.299f, 0.0f, 0.0f},
+            {0.587f, 0.587f, 0.587f, 0.0f, 0.0f},
+            {0.114f, 0.114f, 0.114f, 0.0f, 0.0f},
+            {0.0f,   0.0f,   0.0f,   1.0f, 0.0f},
+            {0.0f,   0.0f,   0.0f,   0.0f, 1.0f}
+        }};
+        grayAttr.SetColorMatrix(&grayMatrix, Gdiplus::ColorMatrixFlagsDefault, Gdiplus::ColorAdjustTypeBitmap);
+    }
 
     for (int copy = 0; copy < safeCopies && allOk; ++copy) {
         for (size_t idx = 0; idx < pngPages.size() && allOk; ++idx) {
@@ -394,7 +453,12 @@ bool printA4PngPages(
                 int offsetX = (pageW - drawW) / 2;
                 int offsetY = (pageH - drawH) / 2;
 
-                graphics.DrawImage(bmp, offsetX, offsetY, drawW, drawH);
+                Gdiplus::Rect dstRect(offsetX, offsetY, drawW, drawH);
+                if (monochrome) {
+                    graphics.DrawImage(bmp, dstRect, 0, 0, static_cast<INT>(bmp->GetWidth()), static_cast<INT>(bmp->GetHeight()), Gdiplus::UnitPixel, &grayAttr);
+                } else {
+                    graphics.DrawImage(bmp, dstRect);
+                }
             }
 
             EndPage(hdc);
@@ -424,7 +488,7 @@ bool printTestA4Page(
     }
     std::wstring printerW = utf8ToWide(target);
     std::vector<uint8_t> dmBuf;
-    HDC hdc = createA4PrinterDC(printerW, dmBuf);
+    HDC hdc = createA4PrinterDC(printerW, true, dmBuf);
     if (!hdc) {
         outError = "تعذر فتح طابعة A4: " + target;
         return false;

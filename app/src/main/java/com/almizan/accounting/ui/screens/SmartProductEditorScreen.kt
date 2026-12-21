@@ -29,6 +29,7 @@ import com.almizan.accounting.data.local.entity.ProductEntity
 import com.almizan.accounting.domain.AccountingCalculator
 import com.almizan.accounting.ui.components.BarcodeScannerDialog
 import com.almizan.accounting.ui.components.DropdownPickerField
+import com.almizan.accounting.ui.components.ProductPhotoStudioCard
 import com.almizan.accounting.ui.components.StatusBadge
 import com.almizan.accounting.ui.theme.*
 import com.almizan.accounting.ui.viewmodel.AccountingViewModel
@@ -63,6 +64,8 @@ fun SmartProductEditorScreen(
     var sku by remember { mutableStateOf(initialAutoSku) }
     var category by remember { mutableStateOf(existing?.category ?: "عام") }
     var unit by remember { mutableStateOf(existing?.unit ?: "قطعة") }
+    var imagePath1 by remember { mutableStateOf(existing?.imagePath1 ?: "") }
+    var imagePath2 by remember { mutableStateOf(existing?.imagePath2 ?: "") }
 
     var selectedImporter by remember(importersAndSuppliers) {
         mutableStateOf(
@@ -134,7 +137,9 @@ fun SmartProductEditorScreen(
             importerName = selectedImporter?.name ?: "",
             importCostUsd = costUsdText.toDoubleOrNull() ?: 0.0,
             stockQuantity = if (existing == null) (stockText.toDoubleOrNull() ?: 0.0) else existing.stockQuantity,
-            minStockLevel = minStockText.toDoubleOrNull() ?: 5.0
+            minStockLevel = minStockText.toDoubleOrNull() ?: 5.0,
+            imagePath1 = imagePath1,
+            imagePath2 = imagePath2
         )
     }
 
@@ -259,6 +264,16 @@ fun SmartProductEditorScreen(
                     }
                 }
             }
+
+            // Card 1B: Product Photo Studio (1 or 2 high-clarity photos with full-screen zoom)
+            ProductPhotoStudioCard(
+                imagePath1 = imagePath1,
+                imagePath2 = imagePath2,
+                productName = name,
+                onImage1Change = { imagePath1 = it },
+                onImage2Change = { imagePath2 = it },
+                onMessage = { viewModel.emitMessage(it) }
+            )
 
             // Card 2: Importer / Source Selection + Import Price
             Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), elevation = CardDefaults.cardElevation(2.dp)) {

@@ -1,46 +1,100 @@
 package com.almizan.accounting.util
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
+import android.graphics.pdf.PdfRenderer
+import android.os.ParcelFileDescriptor
 import com.almizan.accounting.data.local.entity.*
 import com.almizan.accounting.domain.*
 import java.io.File
 import java.io.FileOutputStream
 
 /**
- * Native Android RTL Arabic PDF generator for invoices, account statements, and financial reports.
+ * Native Android RTL Arabic PDF & Image generator supporting:
+ * 1) Full Color Emerald/Gold mode for sharing as PDF or PNG Image (WhatsApp/Telegram)
+ * 2) Dedicated Laser-Optimized Pure Black & White mode (monochrome = true) for B&W printers via Windows 7 Bridge
+ * 3) Full template customization from Settings (margins, font scale, title, tax #, units, notes, signatures, QR)
  */
 object PdfExporter {
 
     private const val PAGE_WIDTH = 595
     private const val PAGE_HEIGHT = 842
-    private const val MARGIN = 32f
 
-    private val primaryColor = Color.parseColor("#0B4F4A")
-    private val accentColor = Color.parseColor("#D97706")
-    private val lightBgColor = Color.parseColor("#F1F5F9")
-    private val borderColor = Color.parseColor("#CBD5E1")
-    private val textDark = Color.parseColor("#0F172A")
-    private val textMuted = Color.parseColor("#475569")
-    private val profitGreen = Color.parseColor("#047857")
-    private val lossRed = Color.parseColor("#B91C1C")
+    private data class Palette(
+        val monochrome: Boolean,
+        val bannerBg: Int,
+        val bannerAccent: Int,
+        val bannerTitleText: Int,
+        val bannerSubText: Int,
+        val bannerBorder: Int?,
+        val tableHeaderBg: Int,
+        val tableHeaderText: Int,
+        val zebraBg: Int,
+        val lightBoxBg: Int,
+        val border: Int,
+        val textDark: Int,
+        val textMuted: Int,
+        val primaryAccent: Int,
+        val profitColor: Int,
+        val lossColor: Int
+    )
 
-    private fun exportsDir(context: Context): File {
-        return File(context.cacheDir, "exports").apply { mkdirs() }
+    private fun palette(monochrome: Boolean): Palette = if (monochrome) {
+        Palette(
+            monochrome = true,
+            bannerBg = Color.WHITE,
+            bannerAccent = Color.BLACK,
+            bannerTitleText = Color.BLACK,
+            bannerSubText = Color.parseColor("#1E293B"),
+            bannerBorder = Color.BLACK,
+            tableHeaderBg = Color.parseColor("#E5E7EB"), // Crisp light tone for B&W laser legibility without black-toner smear
+            tableHeaderText = Color.BLACK,
+            zebraBg = Color.parseColor("#F8FAFC"),
+            lightBoxBg = Color.WHITE,
+            border = Color.BLACK,
+            textDark = Color.BLACK,
+            textMuted = Color.parseColor("#1F2937"),
+            primaryAccent = Color.BLACK,
+            profitColor = Color.BLACK,
+            lossColor = Color.BLACK
+        )
+    } else {
+        Palette(
+            monochrome = false,
+            bannerBg = Color.parseColor("#0B4F4A"),
+            bannerAccent = Color.parseColor("#D97706"),
+            bannerTitleText = Color.WHITE,
+            bannerSubText = Color.parseColor("#CCFBF1"),
+            bannerBorder = null,
+            tableHeaderBg = Color.parseColor("#0B4F4A"),
+            tableHeaderText = Color.WHITE,
+            zebraBg = Color.parseColor("#F8FAFC"),
+            lightBoxBg = Color.parseColor("#F1F5F9"),
+            border = Color.parseColor("#CBD5E1"),
+            textDark = Color.parseColor("#0F172A"),
+            textMuted = Color.parseColor("#475569"),
+            primaryAccent = Color.parseColor("#0B4F4A"),
+            profitColor = Color.parseColor("#047857"),
+            lossColor = Color.parseColor("#B91C1C")
+        )
     }
 
-    private fun rightPaint(size: Float, color: Int = textDark, bold: Boolean = false) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private fun exportsDir(context: Context): File = File(context.cacheDir, "exports").apply { mkdirs() }
+
+    private fun rightPaint(size: Float, color: Int, bold: Boolean = false) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = size
         this.color = color
         textAlign = Paint.Align.RIGHT
         typeface = Typeface.create(Typeface.DEFAULT, if (bold) Typeface.BOLD else Typeface.NORMAL)
     }
 
-    private fun leftPaint(size: Float, color: Int = textDark, bold: Boolean = false) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private fun leftPaint(size: Float, color: Int, bold: Boolean = false) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = size
         this.color = color
         textAlign = Paint.Align.LEFT
@@ -61,251 +115,335 @@ object PdfExporter {
     private fun drawHeader(
         canvas: Canvas,
         settings: CompanySettingsEntity,
+        pal: Palette,
         documentTitle: String,
         subtitle: String
     ): Float {
+        val margin = settings.invoiceMarginPt.coerceIn(16, 44).toFloat()
+        val fs = settings.invoiceFontScale.coerceIn(0.8f, 1.35f)
         val qrBmp = if (settings.showQrOnInvoices && settings.qrChannelUrl.isNotBlank()) {
-            QrCodeGenerator.generateQrBitmap(settings.qrChannelUrl, 160)
+            QrCodeGenerator.generateQrBitmap(settings.qrChannelUrl, 200)
         } else null
 
-        val bannerH = if (qrBmp != null) 106f else 92f
-        // Top Emerald Banner
-        canvas.drawRect(0f, 0f, PAGE_WIDTH.toFloat(), bannerH, fillPaint(primaryColor))
-        canvas.drawRect(0f, bannerH, PAGE_WIDTH.toFloat(), bannerH + 4f, fillPaint(accentColor))
+        val bannerH = if (qrBmp != null) 108f else 94f
+        if (pal.monochrome) {
+            // Crisp toner-saving White Header with Bold Black Laser Border
+            canvas.drawRect(margin, 14f, PAGE_WIDTH - margin, 14f + bannerH, fillPaint(Color.WHITE))
+            canvas.drawRect(margin, 14f, PAGE_WIDTH - margin, 14f + bannerH, strokePaint(Color.BLACK, 1.8f))
+            canvas.drawLine(margin, 14f + bannerH - 3f, PAGE_WIDTH - margin, 14f + bannerH - 3f, strokePaint(Color.BLACK, 2.2f))
+        } else {
+            canvas.drawRect(0f, 0f, PAGE_WIDTH.toFloat(), bannerH, fillPaint(pal.bannerBg))
+            canvas.drawRect(0f, bannerH, PAGE_WIDTH.toFloat(), bannerH + 4f, fillPaint(pal.bannerAccent))
+        }
+
+        val topOffset = if (pal.monochrome) 14f else 0f
+        val innerRight = PAGE_WIDTH - margin - (if (pal.monochrome) 10f else 0f)
+        val innerLeft = margin + (if (pal.monochrome) 10f else 0f)
 
         // Company Info (Right side - RTL)
-        canvas.drawText(settings.companyName, PAGE_WIDTH - MARGIN, 34f, rightPaint(17f, Color.WHITE, true))
-        canvas.drawText(settings.businessActivity, PAGE_WIDTH - MARGIN, 54f, rightPaint(10f, Color.parseColor("#CCFBF1")))
-        val contactLine = listOf(settings.address, settings.phone).filter { it.isNotBlank() }.joinToString(" | ")
-        canvas.drawText(contactLine, PAGE_WIDTH - MARGIN, 74f, rightPaint(9.5f, Color.parseColor("#E2E8F0")))
+        canvas.drawText(settings.companyName, innerRight, topOffset + 32f, rightPaint(16.5f * fs, pal.bannerTitleText, true))
+        canvas.drawText(settings.businessActivity, innerRight, topOffset + 52f, rightPaint(9.8f * fs, pal.bannerSubText))
+        val contactParts = mutableListOf(settings.address, settings.phone)
+        if (settings.invoiceShowTaxNumber && settings.taxNumber.isNotBlank()) {
+            contactParts.add("ضريبي: ${settings.taxNumber}")
+        }
+        val contactLine = contactParts.filter { it.isNotBlank() }.joinToString(" | ")
+        canvas.drawText(contactLine, innerRight, topOffset + 72f, rightPaint(9.2f * fs, pal.bannerSubText))
 
-        val titleX = if (qrBmp != null) MARGIN + 84f else MARGIN
+        val titleX = if (qrBmp != null) innerLeft + 82f else innerLeft
         if (qrBmp != null) {
-            // Crisp White QR Card at Top-Left of Header Banner
-            val boxLeft = MARGIN
-            val boxTop = 10f
-            val boxSize = 72f
-            canvas.drawRoundRect(
-                android.graphics.RectF(boxLeft, boxTop, boxLeft + boxSize, boxTop + boxSize),
-                6f,
-                6f,
-                fillPaint(Color.WHITE)
-            )
-            val dst = android.graphics.RectF(boxLeft + 4f, boxTop + 4f, boxLeft + boxSize - 4f, boxTop + boxSize - 4f)
+            val boxLeft = innerLeft
+            val boxTop = topOffset + 10f
+            val boxSize = 70f
+            canvas.drawRoundRect(RectF(boxLeft, boxTop, boxLeft + boxSize, boxTop + boxSize), 5f, 5f, fillPaint(Color.WHITE))
+            if (pal.monochrome) {
+                canvas.drawRoundRect(RectF(boxLeft, boxTop, boxLeft + boxSize, boxTop + boxSize), 5f, 5f, strokePaint(Color.BLACK, 1f))
+            }
+            val dst = RectF(boxLeft + 4f, boxTop + 4f, boxLeft + boxSize - 4f, boxTop + boxSize - 4f)
             canvas.drawBitmap(qrBmp, null, dst, null)
             val lblPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 textSize = 7.8f
-                color = Color.parseColor("#FDE68A")
+                color = if (pal.monochrome) Color.BLACK else Color.parseColor("#FDE68A")
                 textAlign = Paint.Align.CENTER
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             }
-            val qrLabel = settings.qrChannelLabel.ifBlank { "قناة التلغرام" }.take(16)
-            canvas.drawText(qrLabel, boxLeft + boxSize / 2f, boxTop + boxSize + 13f, lblPaint)
+            canvas.drawText(settings.qrChannelLabel.ifBlank { "قناة التلغرام" }.take(16), boxLeft + boxSize / 2f, boxTop + boxSize + 13f, lblPaint)
             qrBmp.recycle()
         }
 
-        // Document Title (Left side beside QR)
-        canvas.drawText(documentTitle, titleX, 38f, leftPaint(14.5f, Color.parseColor("#FDE68A"), true))
-        canvas.drawText(subtitle, titleX, 58f, leftPaint(9.5f, Color.WHITE))
-        canvas.drawText("تاريخ الطباعة: ${Formatters.formatDate(System.currentTimeMillis())}", titleX, 76f, leftPaint(8.5f, Color.parseColor("#CBD5E1")))
+        // Document Title (Left side)
+        val docTitleColor = if (pal.monochrome) Color.BLACK else Color.parseColor("#FDE68A")
+        canvas.drawText(documentTitle, titleX, topOffset + 36f, leftPaint(14.5f * fs, docTitleColor, true))
+        canvas.drawText(subtitle, titleX, topOffset + 56f, leftPaint(9.5f * fs, pal.bannerTitleText, pal.monochrome))
+        canvas.drawText("تاريخ الطباعة: ${Formatters.formatDate(System.currentTimeMillis())}", titleX, topOffset + 75f, leftPaint(8.5f * fs, pal.bannerSubText))
 
-        return bannerH + 22f
+        return topOffset + bannerH + 20f
     }
 
-    private fun drawFooter(canvas: Canvas, settings: CompanySettingsEntity, pageNum: Int) {
-        val y = PAGE_HEIGHT - 26f
-        canvas.drawLine(MARGIN, y - 14f, PAGE_WIDTH - MARGIN, y - 14f, strokePaint(borderColor))
-        canvas.drawText(settings.invoiceFooter, PAGE_WIDTH - MARGIN, y, rightPaint(8.5f, textMuted))
-        canvas.drawText("صفحة $pageNum | نظام الميزان للمحاسبة", MARGIN, y, leftPaint(8.5f, textMuted))
+    private fun drawFooter(canvas: Canvas, settings: CompanySettingsEntity, pal: Palette, pageNum: Int) {
+        val margin = settings.invoiceMarginPt.coerceIn(16, 44).toFloat()
+        val y = PAGE_HEIGHT - 24f
+        canvas.drawLine(margin, y - 14f, PAGE_WIDTH - margin, y - 14f, strokePaint(pal.border, if (pal.monochrome) 1.2f else 0.8f))
+        canvas.drawText(settings.invoiceFooter, PAGE_WIDTH - margin, y, rightPaint(8.5f, pal.textMuted))
+        canvas.drawText("صفحة $pageNum | نظام الميزان للمحاسبة", margin, y, leftPaint(8.5f, pal.textMuted))
     }
 
     fun exportInvoicePdf(
         context: Context,
         settings: CompanySettingsEntity,
         invoice: InvoiceEntity,
-        items: List<InvoiceItemEntity>
+        items: List<InvoiceItemEntity>,
+        monochrome: Boolean = false
     ): File {
+        val pal = palette(monochrome)
+        val margin = settings.invoiceMarginPt.coerceIn(16, 44).toFloat()
+        val fs = settings.invoiceFontScale.coerceIn(0.8f, 1.35f)
         val doc = PdfDocument()
         var pageNum = 1
         var page = doc.startPage(PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNum).create())
         var canvas = page.canvas
 
-        val typeSubtitle = if (invoice.type == InvoiceType.SALE) {
+        val docTitle = if (invoice.type == InvoiceType.SALE) {
+            settings.invoiceTitleSale.ifBlank { InvoiceType.labelAr(invoice.type) }
+        } else {
+            InvoiceType.labelAr(invoice.type)
+        }
+        val typeSubtitle = if (invoice.type == InvoiceType.SALE && settings.invoiceShowPriceTier) {
             "رقم الفاتورة: ${invoice.invoiceNumber} (${PriceTier.labelAr(invoice.priceTier)})"
         } else {
             "رقم الفاتورة: ${invoice.invoiceNumber}"
         }
-        var y = drawHeader(
-            canvas,
-            settings,
-            InvoiceType.labelAr(invoice.type),
-            typeSubtitle
-        )
+        var y = drawHeader(canvas, settings, pal, docTitle, typeSubtitle)
 
         // Invoice Info Box
-        canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + 70f, fillPaint(lightBgColor))
-        canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + 70f, strokePaint(borderColor))
+        canvas.drawRect(margin, y, PAGE_WIDTH - margin, y + 68f, fillPaint(pal.lightBoxBg))
+        canvas.drawRect(margin, y, PAGE_WIDTH - margin, y + 68f, strokePaint(pal.border, if (monochrome) 1.2f else 1f))
 
-        val rightX = PAGE_WIDTH - MARGIN - 12f
-        val leftX = MARGIN + 12f
-        val partyLabel = if (invoice.type == InvoiceType.SALE) "العميل" else "المورد / المستورد"
-        canvas.drawText("$partyLabel: ${invoice.contactName}", rightX, y + 22f, rightPaint(11f, textDark, true))
-        canvas.drawText("تاريخ الفاتورة: ${Formatters.formatDate(invoice.dateMillis)}", rightX, y + 42f, rightPaint(10f, textMuted))
+        val rightX = PAGE_WIDTH - margin - 10f
+        val leftX = margin + 10f
+        val partyLabel = if (invoice.type == InvoiceType.SALE) "العميل" else "المستورد / المورد"
+        canvas.drawText("$partyLabel: ${invoice.contactName}", rightX, y + 22f, rightPaint(11f * fs, pal.textDark, true))
+        canvas.drawText("تاريخ الفاتورة: ${Formatters.formatDate(invoice.dateMillis)}", rightX, y + 42f, rightPaint(9.8f * fs, pal.textMuted))
         if (invoice.dueDateMillis != null) {
-            canvas.drawText("تاريخ الاستحقاق: ${Formatters.formatDate(invoice.dueDateMillis)}", rightX, y + 60f, rightPaint(10f, textMuted))
+            canvas.drawText("تاريخ الاستحقاق: ${Formatters.formatDate(invoice.dueDateMillis)}", rightX, y + 59f, rightPaint(9.5f * fs, pal.textMuted))
         }
 
-        canvas.drawText("الحالة: ${InvoiceStatus.labelAr(invoice.status)}", leftX, y + 22f, leftPaint(11f, primaryColor, true))
-        canvas.drawText("العملة: ${Formatters.currencyLabelAr(invoice.currency)}", leftX, y + 42f, leftPaint(10f, textMuted))
+        canvas.drawText("الحالة: ${InvoiceStatus.labelAr(invoice.status)}", leftX, y + 22f, leftPaint(10.8f * fs, pal.primaryAccent, true))
+        canvas.drawText("العملة: ${Formatters.currencyLabelAr(invoice.currency)}", leftX, y + 42f, leftPaint(9.8f * fs, pal.textMuted))
         if (!invoice.currency.equals(settings.baseCurrency, ignoreCase = true)) {
-            canvas.drawText("سعر الصرف: ${Formatters.formatNumber(invoice.exchangeRate)}", leftX, y + 60f, leftPaint(9.5f, textMuted))
+            canvas.drawText("سعر الصرف: ${Formatters.formatNumber(invoice.exchangeRate)}", leftX, y + 59f, leftPaint(9.2f * fs, pal.textMuted))
         }
 
-        y += 88f
+        y += 82f
 
-        // Table Header (RTL columns right-to-left: #, Product, Qty, Unit Price, Line Total)
         fun drawItemsHeader(c: Canvas, topY: Float): Float {
-            c.drawRect(MARGIN, topY, PAGE_WIDTH - MARGIN, topY + 26f, fillPaint(primaryColor))
-            val hp = rightPaint(10f, Color.WHITE, true)
-            c.drawText("#", PAGE_WIDTH - MARGIN - 8f, topY + 17f, hp)
-            c.drawText("الصنف / البيان", PAGE_WIDTH - MARGIN - 34f, topY + 17f, hp)
-            c.drawText("الكمية", 275f, topY + 17f, hp)
-            c.drawText("سعر الوحدة", 195f, topY + 17f, hp)
-            c.drawText("الإجمالي", MARGIN + 95f, topY + 17f, hp)
+            c.drawRect(margin, topY, PAGE_WIDTH - margin, topY + 26f, fillPaint(pal.tableHeaderBg))
+            if (monochrome) {
+                c.drawRect(margin, topY, PAGE_WIDTH - margin, topY + 26f, strokePaint(Color.BLACK, 1.2f))
+            }
+            val hp = rightPaint(10f * fs, pal.tableHeaderText, true)
+            c.drawText("#", PAGE_WIDTH - margin - 8f, topY + 17f, hp)
+            c.drawText("الصنف / البيان", PAGE_WIDTH - margin - 34f, topY + 17f, hp)
+            c.drawText("الكمية", 278f, topY + 17f, hp)
+            c.drawText("سعر الوحدة", 198f, topY + 17f, hp)
+            c.drawText("الإجمالي", margin + 96f, topY + 17f, hp)
             return topY + 26f
         }
 
         y = drawItemsHeader(canvas, y)
+        val rowH = (24f * fs).coerceIn(22f, 32f)
 
         items.forEachIndexed { idx, item ->
-            if (y > PAGE_HEIGHT - 160f) {
-                drawFooter(canvas, settings, pageNum)
+            if (y > PAGE_HEIGHT - 175f) {
+                drawFooter(canvas, settings, pal, pageNum)
                 doc.finishPage(page)
                 pageNum++
                 page = doc.startPage(PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNum).create())
                 canvas = page.canvas
-                y = drawHeader(canvas, settings, InvoiceType.labelAr(invoice.type), "رقم الفاتورة: ${invoice.invoiceNumber} (تابع)")
+                y = drawHeader(canvas, settings, pal, docTitle, "رقم الفاتورة: ${invoice.invoiceNumber} (تابع)")
                 y = drawItemsHeader(canvas, y)
             }
 
-            if (idx % 2 == 1) {
-                canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + 24f, fillPaint(Color.parseColor("#F8FAFC")))
+            if (idx % 2 == 1 && !monochrome) {
+                canvas.drawRect(margin, y, PAGE_WIDTH - margin, y + rowH, fillPaint(pal.zebraBg))
             }
-            canvas.drawLine(MARGIN, y + 24f, PAGE_WIDTH - MARGIN, y + 24f, strokePaint(borderColor, 0.5f))
+            canvas.drawLine(margin, y + rowH, PAGE_WIDTH - margin, y + rowH, strokePaint(pal.border, if (monochrome) 0.8f else 0.5f))
 
-            val rp = rightPaint(9.5f, textDark)
-            canvas.drawText("${idx + 1}", PAGE_WIDTH - MARGIN - 8f, y + 16f, rp)
-            val nameTrunc = if (item.productName.length > 36) item.productName.take(34) + ".." else item.productName
-            canvas.drawText(nameTrunc, PAGE_WIDTH - MARGIN - 34f, y + 16f, rp)
-            canvas.drawText("${Formatters.formatNumber(item.quantity)} ${item.unit}", 275f, y + 16f, rp)
-            canvas.drawText(Formatters.formatMoney(item.unitPrice, invoice.currency), 195f, y + 16f, rp)
-            canvas.drawText(Formatters.formatMoney(item.lineTotal, invoice.currency), MARGIN + 95f, y + 16f, rightPaint(9.5f, textDark, true))
-            y += 24f
+            val rp = rightPaint(9.5f * fs, pal.textDark)
+            val textY = y + rowH * 0.68f
+            canvas.drawText("${idx + 1}", PAGE_WIDTH - margin - 8f, textY, rp)
+            val nameTrunc = if (item.productName.length > 34) item.productName.take(32) + ".." else item.productName
+            canvas.drawText(nameTrunc, PAGE_WIDTH - margin - 34f, textY, rp)
+            val qtyStr = if (settings.invoiceShowItemUnit) "${Formatters.formatNumber(item.quantity)} ${item.unit}" else Formatters.formatNumber(item.quantity)
+            canvas.drawText(qtyStr, 278f, textY, rp)
+            canvas.drawText(Formatters.formatMoney(item.unitPrice, invoice.currency), 198f, textY, rp)
+            canvas.drawText(Formatters.formatMoney(item.lineTotal, invoice.currency), margin + 96f, textY, rightPaint(9.5f * fs, pal.textDark, true))
+            y += rowH
         }
 
-        y += 18f
-        if (y > PAGE_HEIGHT - 170f) {
-            drawFooter(canvas, settings, pageNum)
+        y += 16f
+        if (y > PAGE_HEIGHT - 195f) {
+            drawFooter(canvas, settings, pal, pageNum)
             doc.finishPage(page)
             pageNum++
             page = doc.startPage(PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNum).create())
             canvas = page.canvas
-            y = 50f
+            y = 48f
         }
 
-        // Totals Summary Card (Left aligned)
-        val boxLeft = MARGIN
-        val boxRight = MARGIN + 260f
-        val boxHeight = 122f
-        canvas.drawRect(boxLeft, y, boxRight, y + boxHeight, fillPaint(lightBgColor))
-        canvas.drawRect(boxLeft, y, boxRight, y + boxHeight, strokePaint(primaryColor, 1.2f))
+        // Totals Summary Box (Left aligned)
+        val boxLeft = margin
+        val boxRight = margin + 265f
+        val boxHeight = if (settings.invoiceShowRemaining) 124f else 88f
+        canvas.drawRect(boxLeft, y, boxRight, y + boxHeight, fillPaint(pal.lightBoxBg))
+        canvas.drawRect(boxLeft, y, boxRight, y + boxHeight, strokePaint(pal.primaryAccent, 1.4f))
 
-        fun drawSummaryLine(label: String, value: String, rowY: Float, color: Int = textDark, bold: Boolean = false) {
-            canvas.drawText(label, boxRight - 10f, rowY, rightPaint(10f, textMuted, bold))
-            canvas.drawText(value, boxLeft + 10f, rowY, leftPaint(10.5f, color, bold))
+        fun drawSummaryLine(label: String, value: String, rowY: Float, color: Int = pal.textDark, bold: Boolean = false) {
+            canvas.drawText(label, boxRight - 10f, rowY, rightPaint(9.8f * fs, pal.textMuted, bold))
+            canvas.drawText(value, boxLeft + 10f, rowY, leftPaint(10.2f * fs, color, bold))
         }
 
         drawSummaryLine("المجموع الفرعي:", Formatters.formatMoney(invoice.subtotal, invoice.currency), y + 20f)
         drawSummaryLine("الخصم:", Formatters.formatMoney(invoice.discountAmount, invoice.currency), y + 38f)
         drawSummaryLine("الضريبة (${Formatters.formatNumber(invoice.taxRate)}%):", Formatters.formatMoney(invoice.taxAmount, invoice.currency), y + 56f)
-        canvas.drawLine(boxLeft + 8f, y + 64f, boxRight - 8f, y + 64f, strokePaint(borderColor))
-        drawSummaryLine("الصافي الإجمالي:", Formatters.formatMoney(invoice.totalAmount, invoice.currency), y + 81f, primaryColor, true)
-        drawSummaryLine("المدفوع:", Formatters.formatMoney(invoice.paidAmount, invoice.currency), y + 99f, profitGreen, true)
-        drawSummaryLine("المتبقي:", Formatters.formatMoney(invoice.remainingAmount, invoice.currency), y + 116f, if (invoice.remainingAmount > 0.01) lossRed else profitGreen, true)
-
-        if (invoice.notes.isNotBlank()) {
-            canvas.drawText("ملاحظات:", PAGE_WIDTH - MARGIN, y + 18f, rightPaint(10f, primaryColor, true))
-            canvas.drawText(invoice.notes.take(65), PAGE_WIDTH - MARGIN, y + 36f, rightPaint(9.5f, textMuted))
+        canvas.drawLine(boxLeft + 8f, y + 64f, boxRight - 8f, y + 64f, strokePaint(pal.border, 1f))
+        drawSummaryLine("الصافي الإجمالي:", Formatters.formatMoney(invoice.totalAmount, invoice.currency), y + 81f, pal.primaryAccent, true)
+        if (settings.invoiceShowRemaining) {
+            drawSummaryLine("المدفوع:", Formatters.formatMoney(invoice.paidAmount, invoice.currency), y + 99f, pal.profitColor, true)
+            drawSummaryLine("المتبقي:", Formatters.formatMoney(invoice.remainingAmount, invoice.currency), y + 117f, if (invoice.remainingAmount > 0.01) pal.lossColor else pal.profitColor, true)
         }
 
-        drawFooter(canvas, settings, pageNum)
+        if (settings.invoiceShowNotes && invoice.notes.isNotBlank()) {
+            canvas.drawText("ملاحظات:", PAGE_WIDTH - margin, y + 18f, rightPaint(10f * fs, pal.primaryAccent, true))
+            canvas.drawText(invoice.notes.take(58), PAGE_WIDTH - margin, y + 36f, rightPaint(9.5f * fs, pal.textMuted))
+        }
+
+        // Optional Signature Row
+        if (settings.invoiceShowSignatureLine) {
+            val sigY = (y + boxHeight + 44f).coerceAtMost(PAGE_HEIGHT - 56f)
+            canvas.drawLine(PAGE_WIDTH - margin - 160f, sigY, PAGE_WIDTH - margin, sigY, strokePaint(pal.border, 1f))
+            canvas.drawText("توقيع البائع / المحاسب", PAGE_WIDTH - margin - 20f, sigY + 14f, rightPaint(9f, pal.textMuted))
+            canvas.drawLine(margin, sigY, margin + 160f, sigY, strokePaint(pal.border, 1f))
+            canvas.drawText("توقيع المستلم / العميل", margin + 20f, sigY + 14f, leftPaint(9f, pal.textMuted))
+        }
+
+        drawFooter(canvas, settings, pal, pageNum)
         doc.finishPage(page)
 
-        val outFile = File(exportsDir(context), "Invoice_${invoice.invoiceNumber}_${Formatters.fileTimestamp()}.pdf")
+        val suffix = if (monochrome) "BW" else "Color"
+        val outFile = File(exportsDir(context), "Invoice_${invoice.invoiceNumber}_${suffix}_${Formatters.fileTimestamp()}.pdf")
         FileOutputStream(outFile).use { doc.writeTo(it) }
         doc.close()
+        return outFile
+    }
+
+    /**
+     * Renders a multi-page or single-page Color PDF into one crisp shareable PNG image
+     * for instant sharing on WhatsApp / Telegram.
+     */
+    fun renderPdfToShareablePng(context: Context, pdfFile: File, targetWidthPx: Int = 1400): File {
+        val bitmaps = mutableListOf<Bitmap>()
+        ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+            PdfRenderer(fd).use { renderer ->
+                for (i in 0 until renderer.pageCount) {
+                    renderer.openPage(i).use { p ->
+                        val scale = targetWidthPx.toFloat() / p.width.toFloat().coerceAtLeast(1f)
+                        val h = (p.height * scale).toInt().coerceAtLeast(100)
+                        val bmp = Bitmap.createBitmap(targetWidthPx, h, Bitmap.Config.ARGB_8888)
+                        Canvas(bmp).drawColor(Color.WHITE)
+                        p.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        bitmaps.add(bmp)
+                    }
+                }
+            }
+        }
+        val finalBmp = if (bitmaps.size == 1) {
+            bitmaps.first()
+        } else {
+            val totalH = bitmaps.sumOf { it.height }
+            Bitmap.createBitmap(targetWidthPx, totalH.coerceAtLeast(100), Bitmap.Config.ARGB_8888).also { combined ->
+                val c = Canvas(combined)
+                c.drawColor(Color.WHITE)
+                var curY = 0f
+                bitmaps.forEach { b ->
+                    c.drawBitmap(b, 0f, curY, null)
+                    curY += b.height
+                    b.recycle()
+                }
+            }
+        }
+
+        val outFile = File(exportsDir(context), "${pdfFile.nameWithoutExtension}.png")
+        FileOutputStream(outFile).use { fos ->
+            finalBmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+        }
+        finalBmp.recycle()
         return outFile
     }
 
     fun exportTrialBalancePdf(
         context: Context,
         settings: CompanySettingsEntity,
-        report: TrialBalanceReport
+        report: TrialBalanceReport,
+        monochrome: Boolean = false
     ): File {
+        val pal = palette(monochrome)
+        val margin = settings.invoiceMarginPt.coerceIn(16, 44).toFloat()
         val doc = PdfDocument()
         var pageNum = 1
         var page = doc.startPage(PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNum).create())
         var canvas = page.canvas
 
-        var y = drawHeader(canvas, settings, "ميزان المراجعة", "Trial Balance (${settings.baseCurrency})")
+        var y = drawHeader(canvas, settings, pal, "ميزان المراجعة", "Trial Balance (${settings.baseCurrency})")
 
         fun drawTblHeader(c: Canvas, topY: Float): Float {
-            c.drawRect(MARGIN, topY, PAGE_WIDTH - MARGIN, topY + 26f, fillPaint(primaryColor))
-            val hp = rightPaint(9.5f, Color.WHITE, true)
-            c.drawText("الرمز", PAGE_WIDTH - MARGIN - 6f, topY + 17f, hp)
-            c.drawText("اسم الحساب", PAGE_WIDTH - MARGIN - 48f, topY + 17f, hp)
+            c.drawRect(margin, topY, PAGE_WIDTH - margin, topY + 26f, fillPaint(pal.tableHeaderBg))
+            if (monochrome) c.drawRect(margin, topY, PAGE_WIDTH - margin, topY + 26f, strokePaint(Color.BLACK, 1.2f))
+            val hp = rightPaint(9.5f, pal.tableHeaderText, true)
+            c.drawText("الرمز", PAGE_WIDTH - margin - 6f, topY + 17f, hp)
+            c.drawText("اسم الحساب", PAGE_WIDTH - margin - 48f, topY + 17f, hp)
             c.drawText("حركة مدين", 325f, topY + 17f, hp)
             c.drawText("حركة دائن", 240f, topY + 17f, hp)
             c.drawText("رصيد مدين", 160f, topY + 17f, hp)
-            c.drawText("رصيد دائن", MARGIN + 78f, topY + 17f, hp)
+            c.drawText("رصيد دائن", margin + 78f, topY + 17f, hp)
             return topY + 26f
         }
 
         y = drawTblHeader(canvas, y)
         report.rows.forEachIndexed { idx, row ->
             if (y > PAGE_HEIGHT - 95f) {
-                drawFooter(canvas, settings, pageNum)
+                drawFooter(canvas, settings, pal, pageNum)
                 doc.finishPage(page)
                 pageNum++
                 page = doc.startPage(PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNum).create())
                 canvas = page.canvas
-                y = drawHeader(canvas, settings, "ميزان المراجعة (تابع)", "Trial Balance")
+                y = drawHeader(canvas, settings, pal, "ميزان المراجعة (تابع)", "Trial Balance")
                 y = drawTblHeader(canvas, y)
             }
-            if (idx % 2 == 1) canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + 22f, fillPaint(lightBgColor))
-            val rp = rightPaint(8.8f, textDark)
-            canvas.drawText(row.account.code, PAGE_WIDTH - MARGIN - 6f, y + 15f, rp)
-            canvas.drawText(row.account.nameAr.take(26), PAGE_WIDTH - MARGIN - 48f, y + 15f, rp)
+            if (idx % 2 == 1 && !monochrome) canvas.drawRect(margin, y, PAGE_WIDTH - margin, y + 22f, fillPaint(pal.lightBoxBg))
+            canvas.drawLine(margin, y + 22f, PAGE_WIDTH - margin, y + 22f, strokePaint(pal.border, 0.5f))
+            val rp = rightPaint(8.8f, pal.textDark)
+            canvas.drawText(row.account.code, PAGE_WIDTH - margin - 6f, y + 15f, rp)
+            canvas.drawText(row.account.nameAr.take(26), PAGE_WIDTH - margin - 48f, y + 15f, rp)
             canvas.drawText(Formatters.formatNumber(row.debitTurnover), 325f, y + 15f, rp)
             canvas.drawText(Formatters.formatNumber(row.creditTurnover), 240f, y + 15f, rp)
             canvas.drawText(Formatters.formatNumber(row.debitBalance), 160f, y + 15f, rp)
-            canvas.drawText(Formatters.formatNumber(row.creditBalance), MARGIN + 78f, y + 15f, rp)
+            canvas.drawText(Formatters.formatNumber(row.creditBalance), margin + 78f, y + 15f, rp)
             y += 22f
         }
 
-        // Totals Row
-        canvas.drawRect(MARGIN, y + 4f, PAGE_WIDTH - MARGIN, y + 30f, fillPaint(Color.parseColor("#E2E8F0")))
-        val bp = rightPaint(9f, primaryColor, true)
-        canvas.drawText("الإجمالي", PAGE_WIDTH - MARGIN - 48f, y + 20f, bp)
+        canvas.drawRect(margin, y + 4f, PAGE_WIDTH - margin, y + 30f, fillPaint(pal.tableHeaderBg))
+        val bp = rightPaint(9f, pal.tableHeaderText, true)
+        canvas.drawText("الإجمالي", PAGE_WIDTH - margin - 48f, y + 20f, bp)
         canvas.drawText(Formatters.formatNumber(report.totalDebitTurnover), 325f, y + 20f, bp)
         canvas.drawText(Formatters.formatNumber(report.totalCreditTurnover), 240f, y + 20f, bp)
         canvas.drawText(Formatters.formatNumber(report.totalDebitBalance), 160f, y + 20f, bp)
-        canvas.drawText(Formatters.formatNumber(report.totalCreditBalance), MARGIN + 78f, y + 20f, bp)
+        canvas.drawText(Formatters.formatNumber(report.totalCreditBalance), margin + 78f, y + 20f, bp)
 
         val statusTxt = if (report.isBalanced) "حالة الميزان: متوازن تماماً ✓" else "تحذير: الميزان غير متوازن"
-        canvas.drawText(statusTxt, PAGE_WIDTH - MARGIN, y + 52f, rightPaint(11f, if (report.isBalanced) profitGreen else lossRed, true))
+        canvas.drawText(statusTxt, PAGE_WIDTH - margin, y + 52f, rightPaint(11f, if (report.isBalanced) pal.profitColor else pal.lossColor, true))
 
-        drawFooter(canvas, settings, pageNum)
+        drawFooter(canvas, settings, pal, pageNum)
         doc.finishPage(page)
 
         val outFile = File(exportsDir(context), "TrialBalance_${Formatters.fileTimestamp()}.pdf")
@@ -318,49 +456,54 @@ object PdfExporter {
         context: Context,
         settings: CompanySettingsEntity,
         report: IncomeStatementReport,
-        periodLabel: String
+        periodLabel: String,
+        monochrome: Boolean = false
     ): File {
+        val pal = palette(monochrome)
+        val margin = settings.invoiceMarginPt.coerceIn(16, 44).toFloat()
         val doc = PdfDocument()
         val page = doc.startPage(PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, 1).create())
         val canvas = page.canvas
 
-        var y = drawHeader(canvas, settings, "قائمة الدخل (الأرباح والخسائر)", "الفترة: $periodLabel")
+        var y = drawHeader(canvas, settings, pal, "قائمة الدخل (الأرباح والخسائر)", "الفترة: $periodLabel")
 
         fun drawSection(title: String, items: List<AccountBalance>, totalLabel: String, totalVal: Double, highlightColor: Int) {
-            canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + 24f, fillPaint(primaryColor))
-            canvas.drawText(title, PAGE_WIDTH - MARGIN - 10f, y + 16f, rightPaint(10.5f, Color.WHITE, true))
+            canvas.drawRect(margin, y, PAGE_WIDTH - margin, y + 24f, fillPaint(pal.tableHeaderBg))
+            if (monochrome) canvas.drawRect(margin, y, PAGE_WIDTH - margin, y + 24f, strokePaint(Color.BLACK, 1.1f))
+            canvas.drawText(title, PAGE_WIDTH - margin - 10f, y + 16f, rightPaint(10.5f, pal.tableHeaderText, true))
             y += 28f
             items.forEach { item ->
                 if (y < PAGE_HEIGHT - 120f) {
-                    canvas.drawText("${item.account.code} - ${item.account.nameAr}", PAGE_WIDTH - MARGIN - 10f, y + 14f, rightPaint(9.5f, textDark))
-                    canvas.drawText(Formatters.formatMoney(item.balance, settings.baseCurrency), MARGIN + 10f, y + 14f, leftPaint(9.5f, textDark))
-                    canvas.drawLine(MARGIN, y + 20f, PAGE_WIDTH - MARGIN, y + 20f, strokePaint(borderColor, 0.5f))
+                    canvas.drawText("${item.account.code} - ${item.account.nameAr}", PAGE_WIDTH - margin - 10f, y + 14f, rightPaint(9.5f, pal.textDark))
+                    canvas.drawText(Formatters.formatMoney(item.balance, settings.baseCurrency), margin + 10f, y + 14f, leftPaint(9.5f, pal.textDark))
+                    canvas.drawLine(margin, y + 20f, PAGE_WIDTH - margin, y + 20f, strokePaint(pal.border, 0.5f))
                     y += 22f
                 }
             }
-            canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + 24f, fillPaint(lightBgColor))
-            canvas.drawText(totalLabel, PAGE_WIDTH - MARGIN - 10f, y + 16f, rightPaint(10f, highlightColor, true))
-            canvas.drawText(Formatters.formatMoney(totalVal, settings.baseCurrency), MARGIN + 10f, y + 16f, leftPaint(10f, highlightColor, true))
+            canvas.drawRect(margin, y, PAGE_WIDTH - margin, y + 24f, fillPaint(pal.lightBoxBg))
+            canvas.drawText(totalLabel, PAGE_WIDTH - margin - 10f, y + 16f, rightPaint(10f, highlightColor, true))
+            canvas.drawText(Formatters.formatMoney(totalVal, settings.baseCurrency), margin + 10f, y + 16f, leftPaint(10f, highlightColor, true))
             y += 34f
         }
 
-        drawSection("أولاً: الإيرادات", report.revenueItems, "إجمالي الإيرادات", report.totalRevenue, profitGreen)
-        drawSection("ثانياً: تكلفة البضاعة المباعة", report.cogsItems, "إجمالي تكلفة المبيعات", report.totalCogs, accentColor)
+        drawSection("أولاً: الإيرادات", report.revenueItems, "إجمالي الإيرادات", report.totalRevenue, pal.profitColor)
+        drawSection("ثانياً: تكلفة البضاعة المباعة", report.cogsItems, "إجمالي تكلفة المبيعات", report.totalCogs, pal.primaryAccent)
 
-        canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + 28f, fillPaint(Color.parseColor("#ECFDF5")))
-        canvas.drawText("مجمل الربح (Gross Profit)", PAGE_WIDTH - MARGIN - 10f, y + 18f, rightPaint(11f, primaryColor, true))
-        canvas.drawText(Formatters.formatMoney(report.grossProfit, settings.baseCurrency), MARGIN + 10f, y + 18f, leftPaint(11f, primaryColor, true))
+        canvas.drawRect(margin, y, PAGE_WIDTH - margin, y + 28f, fillPaint(pal.lightBoxBg))
+        canvas.drawRect(margin, y, PAGE_WIDTH - margin, y + 28f, strokePaint(pal.border, 1f))
+        canvas.drawText("مجمل الربح (Gross Profit)", PAGE_WIDTH - margin - 10f, y + 18f, rightPaint(11f, pal.primaryAccent, true))
+        canvas.drawText(Formatters.formatMoney(report.grossProfit, settings.baseCurrency), margin + 10f, y + 18f, leftPaint(11f, pal.primaryAccent, true))
         y += 38f
 
-        drawSection("ثالثاً: المصاريف التشغيلية", report.expenseItems, "إجمالي المصاريف التشغيلية", report.totalOperatingExpenses, lossRed)
+        drawSection("ثالثاً: المصاريف التشغيلية", report.expenseItems, "إجمالي المصاريف التشغيلية", report.totalOperatingExpenses, pal.lossColor)
 
-        val netColor = if (report.netProfit >= 0) profitGreen else lossRed
-        canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + 40f, fillPaint(if (report.netProfit >= 0) Color.parseColor("#DCFCE7") else Color.parseColor("#FEE2E2")))
-        canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + 40f, strokePaint(netColor, 1.5f))
-        canvas.drawText("صافي الربح / الخسارة (هامش ${Formatters.formatNumber(report.profitMarginPercent)}%)", PAGE_WIDTH - MARGIN - 12f, y + 25f, rightPaint(12f, netColor, true))
-        canvas.drawText(Formatters.formatMoney(report.netProfit, settings.baseCurrency), MARGIN + 12f, y + 25f, leftPaint(12f, netColor, true))
+        val netColor = if (report.netProfit >= 0) pal.profitColor else pal.lossColor
+        canvas.drawRect(margin, y, PAGE_WIDTH - margin, y + 40f, fillPaint(pal.lightBoxBg))
+        canvas.drawRect(margin, y, PAGE_WIDTH - margin, y + 40f, strokePaint(netColor, 1.5f))
+        canvas.drawText("صافي الربح / الخسارة (هامش ${Formatters.formatNumber(report.profitMarginPercent)}%)", PAGE_WIDTH - margin - 12f, y + 25f, rightPaint(12f, netColor, true))
+        canvas.drawText(Formatters.formatMoney(report.netProfit, settings.baseCurrency), margin + 12f, y + 25f, leftPaint(12f, netColor, true))
 
-        drawFooter(canvas, settings, 1)
+        drawFooter(canvas, settings, pal, 1)
         doc.finishPage(page)
 
         val outFile = File(exportsDir(context), "IncomeStatement_${Formatters.fileTimestamp()}.pdf")
@@ -372,33 +515,37 @@ object PdfExporter {
     fun exportBalanceSheetPdf(
         context: Context,
         settings: CompanySettingsEntity,
-        report: BalanceSheetReport
+        report: BalanceSheetReport,
+        monochrome: Boolean = false
     ): File {
+        val pal = palette(monochrome)
+        val margin = settings.invoiceMarginPt.coerceIn(16, 44).toFloat()
         val doc = PdfDocument()
         val page = doc.startPage(PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, 1).create())
         val canvas = page.canvas
 
-        var y = drawHeader(canvas, settings, "الميزانية العمومية (قائمة المركز المالي)", "Balance Sheet (${settings.baseCurrency})")
+        var y = drawHeader(canvas, settings, pal, "الميزانية العمومية (المركز المالي)", "Balance Sheet (${settings.baseCurrency})")
 
         fun drawGroup(title: String, items: List<AccountBalance>, extraLabel: String?, extraVal: Double?, totalLabel: String, totalVal: Double) {
-            canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + 24f, fillPaint(primaryColor))
-            canvas.drawText(title, PAGE_WIDTH - MARGIN - 10f, y + 16f, rightPaint(10.5f, Color.WHITE, true))
+            canvas.drawRect(margin, y, PAGE_WIDTH - margin, y + 24f, fillPaint(pal.tableHeaderBg))
+            if (monochrome) canvas.drawRect(margin, y, PAGE_WIDTH - margin, y + 24f, strokePaint(Color.BLACK, 1.1f))
+            canvas.drawText(title, PAGE_WIDTH - margin - 10f, y + 16f, rightPaint(10.5f, pal.tableHeaderText, true))
             y += 28f
             items.forEach { item ->
                 if (y < PAGE_HEIGHT - 120f) {
-                    canvas.drawText("${item.account.code} - ${item.account.nameAr}", PAGE_WIDTH - MARGIN - 10f, y + 14f, rightPaint(9.5f, textDark))
-                    canvas.drawText(Formatters.formatMoney(item.balance, settings.baseCurrency), MARGIN + 10f, y + 14f, leftPaint(9.5f, textDark))
+                    canvas.drawText("${item.account.code} - ${item.account.nameAr}", PAGE_WIDTH - margin - 10f, y + 14f, rightPaint(9.5f, pal.textDark))
+                    canvas.drawText(Formatters.formatMoney(item.balance, settings.baseCurrency), margin + 10f, y + 14f, leftPaint(9.5f, pal.textDark))
                     y += 20f
                 }
             }
             if (extraLabel != null && extraVal != null) {
-                canvas.drawText(extraLabel, PAGE_WIDTH - MARGIN - 10f, y + 14f, rightPaint(9.5f, primaryColor, true))
-                canvas.drawText(Formatters.formatMoney(extraVal, settings.baseCurrency), MARGIN + 10f, y + 14f, leftPaint(9.5f, primaryColor, true))
+                canvas.drawText(extraLabel, PAGE_WIDTH - margin - 10f, y + 14f, rightPaint(9.5f, pal.primaryAccent, true))
+                canvas.drawText(Formatters.formatMoney(extraVal, settings.baseCurrency), margin + 10f, y + 14f, leftPaint(9.5f, pal.primaryAccent, true))
                 y += 22f
             }
-            canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + 24f, fillPaint(lightBgColor))
-            canvas.drawText(totalLabel, PAGE_WIDTH - MARGIN - 10f, y + 16f, rightPaint(10f, primaryColor, true))
-            canvas.drawText(Formatters.formatMoney(totalVal, settings.baseCurrency), MARGIN + 10f, y + 16f, leftPaint(10f, primaryColor, true))
+            canvas.drawRect(margin, y, PAGE_WIDTH - margin, y + 24f, fillPaint(pal.lightBoxBg))
+            canvas.drawText(totalLabel, PAGE_WIDTH - margin - 10f, y + 16f, rightPaint(10f, pal.primaryAccent, true))
+            canvas.drawText(Formatters.formatMoney(totalVal, settings.baseCurrency), margin + 10f, y + 16f, leftPaint(10f, pal.primaryAccent, true))
             y += 32f
         }
 
@@ -408,13 +555,13 @@ object PdfExporter {
 
         val eqSum = AccountingCalculator.round2(report.totalLiabilities + report.totalEquityWithNetIncome)
         val statusText = if (report.isBalanced) {
-            "معادلة الميزانية متوازنة ✓ (الأصول = الالتزامات + حقوق الملكية = ${Formatters.formatMoney(eqSum, settings.baseCurrency)})"
+            "معادلة الميزانية متوازنة ✓ (${Formatters.formatMoney(eqSum, settings.baseCurrency)})"
         } else {
             "معادلة الميزانية غير متوازنة"
         }
-        canvas.drawText(statusText, PAGE_WIDTH - MARGIN, y + 14f, rightPaint(10f, if (report.isBalanced) profitGreen else lossRed, true))
+        canvas.drawText(statusText, PAGE_WIDTH - margin, y + 14f, rightPaint(10f, if (report.isBalanced) pal.profitColor else pal.lossColor, true))
 
-        drawFooter(canvas, settings, 1)
+        drawFooter(canvas, settings, pal, 1)
         doc.finishPage(page)
 
         val outFile = File(exportsDir(context), "BalanceSheet_${Formatters.fileTimestamp()}.pdf")
@@ -427,59 +574,60 @@ object PdfExporter {
         context: Context,
         settings: CompanySettingsEntity,
         contact: ContactEntity,
-        rows: List<ContactStatementRow>
+        rows: List<ContactStatementRow>,
+        monochrome: Boolean = false
     ): File {
+        val pal = palette(monochrome)
+        val margin = settings.invoiceMarginPt.coerceIn(16, 44).toFloat()
         val doc = PdfDocument()
         var pageNum = 1
         var page = doc.startPage(PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNum).create())
         var canvas = page.canvas
 
-        var y = drawHeader(
-            canvas,
-            settings,
-            "كشف حساب ${ContactType.labelAr(contact.type)}",
-            "${contact.name} | ${contact.phone}"
-        )
+        var y = drawHeader(canvas, settings, pal, "كشف حساب ${ContactType.labelAr(contact.type)}", "${contact.name} | ${contact.phone}")
 
         fun drawHdr(c: Canvas, topY: Float): Float {
-            c.drawRect(MARGIN, topY, PAGE_WIDTH - MARGIN, topY + 24f, fillPaint(primaryColor))
-            val hp = rightPaint(9f, Color.WHITE, true)
-            c.drawText("التاريخ", PAGE_WIDTH - MARGIN - 6f, topY + 16f, hp)
-            c.drawText("المرجع والبيان", PAGE_WIDTH - MARGIN - 75f, topY + 16f, hp)
+            c.drawRect(margin, topY, PAGE_WIDTH - margin, topY + 24f, fillPaint(pal.tableHeaderBg))
+            if (monochrome) c.drawRect(margin, topY, PAGE_WIDTH - margin, topY + 24f, strokePaint(Color.BLACK, 1.1f))
+            val hp = rightPaint(9f, pal.tableHeaderText, true)
+            c.drawText("التاريخ", PAGE_WIDTH - margin - 6f, topY + 16f, hp)
+            c.drawText("المرجع والبيان", PAGE_WIDTH - margin - 75f, topY + 16f, hp)
             c.drawText("مدين", 245f, topY + 16f, hp)
             c.drawText("دائن", 165f, topY + 16f, hp)
-            c.drawText("الرصيد", MARGIN + 75f, topY + 16f, hp)
+            c.drawText("الرصيد", margin + 75f, topY + 16f, hp)
             return topY + 24f
         }
 
         y = drawHdr(canvas, y)
         rows.forEachIndexed { idx, row ->
             if (y > PAGE_HEIGHT - 90f) {
-                drawFooter(canvas, settings, pageNum)
+                drawFooter(canvas, settings, pal, pageNum)
                 doc.finishPage(page)
                 pageNum++
                 page = doc.startPage(PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNum).create())
                 canvas = page.canvas
-                y = drawHeader(canvas, settings, "كشف حساب (تابع)", contact.name)
+                y = drawHeader(canvas, settings, pal, "كشف حساب (تابع)", contact.name)
                 y = drawHdr(canvas, y)
             }
-            if (idx % 2 == 1) canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + 22f, fillPaint(lightBgColor))
-            val rp = rightPaint(8.8f, textDark)
-            canvas.drawText(Formatters.formatDate(row.dateMillis), PAGE_WIDTH - MARGIN - 6f, y + 15f, rp)
+            if (idx % 2 == 1 && !monochrome) canvas.drawRect(margin, y, PAGE_WIDTH - margin, y + 22f, fillPaint(pal.lightBoxBg))
+            canvas.drawLine(margin, y + 22f, PAGE_WIDTH - margin, y + 22f, strokePaint(pal.border, 0.5f))
+            val rp = rightPaint(8.8f, pal.textDark)
+            canvas.drawText(Formatters.formatDate(row.dateMillis), PAGE_WIDTH - margin - 6f, y + 15f, rp)
             val label = "${row.referenceNumber} - ${row.description}".take(34)
-            canvas.drawText(label, PAGE_WIDTH - MARGIN - 75f, y + 15f, rp)
+            canvas.drawText(label, PAGE_WIDTH - margin - 75f, y + 15f, rp)
             canvas.drawText(if (row.debit > 0) Formatters.formatNumber(row.debit) else "-", 245f, y + 15f, rp)
             canvas.drawText(if (row.credit > 0) Formatters.formatNumber(row.credit) else "-", 165f, y + 15f, rp)
-            canvas.drawText(Formatters.formatNumber(row.runningBalance), MARGIN + 75f, y + 15f, rightPaint(8.8f, primaryColor, true))
+            canvas.drawText(Formatters.formatNumber(row.runningBalance), margin + 75f, y + 15f, rightPaint(8.8f, pal.primaryAccent, true))
             y += 22f
         }
 
         val finalBal = rows.lastOrNull()?.runningBalance ?: contact.balanceBase
-        canvas.drawRect(MARGIN, y + 12f, PAGE_WIDTH - MARGIN, y + 42f, fillPaint(lightBgColor))
-        canvas.drawText("الرصيد النهائي المستحق:", PAGE_WIDTH - MARGIN - 12f, y + 31f, rightPaint(11f, primaryColor, true))
-        canvas.drawText(Formatters.formatMoney(finalBal, settings.baseCurrency), MARGIN + 12f, y + 31f, leftPaint(11f, if (finalBal > 0) lossRed else profitGreen, true))
+        canvas.drawRect(margin, y + 12f, PAGE_WIDTH - margin, y + 42f, fillPaint(pal.lightBoxBg))
+        canvas.drawRect(margin, y + 12f, PAGE_WIDTH - margin, y + 42f, strokePaint(pal.border, 1.2f))
+        canvas.drawText("الرصيد النهائي المستحق:", PAGE_WIDTH - margin - 12f, y + 31f, rightPaint(11f, pal.primaryAccent, true))
+        canvas.drawText(Formatters.formatMoney(finalBal, settings.baseCurrency), margin + 12f, y + 31f, leftPaint(11f, if (finalBal > 0) pal.lossColor else pal.profitColor, true))
 
-        drawFooter(canvas, settings, pageNum)
+        drawFooter(canvas, settings, pal, pageNum)
         doc.finishPage(page)
 
         val safeName = contact.name.replace(Regex("[^\\p{L}\\p{N}_-]"), "_").take(24)
