@@ -51,6 +51,11 @@ data class CompanySettingsEntity(
     val qrChannelLabel: String = "قناة التلغرام",
     val qrChannelUrl: String = "",
     val showQrOnInvoices: Boolean = true,
+    // Secondary Invoice-Only QR (beside Telegram QR on A4 invoices only) + Adjustable QR Size for Bridge/PDF
+    val qrSecondaryLabel: String = "واتساب / رابط إضافي",
+    val qrSecondaryUrl: String = "",
+    val showSecondaryQrOnInvoices: Boolean = false,
+    val invoiceQrSizePt: Int = 66,                // حجم رموز QR بالفاتورة (44..96 pt)
     // Professional Invoice Print Customization for Windows 7 Bridge (High-Res PDF & B&W Laser)
     val bridgeMonochromeOnly: Boolean = true,     // طباعة الجسر بالأبيض والأسود فقط
     val bridgePrintDpi: Int = 600,                // دقة الطباعة الفائقة (200 / 300 / 600 DPI)

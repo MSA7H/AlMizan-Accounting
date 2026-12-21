@@ -120,16 +120,21 @@ data class ProductEntity(
     val name: String,
     val category: String = "عام",
     val unit: String = "قطعة",
-    val purchasePrice: Double = 0.0,  // السعر علينا (base currency)
-    val wholesalePrice: Double = 0.0, // سعر البيع بالجملة (base currency)
-    val salePrice: Double = 0.0,      // سعر البيع بالمفرد (base currency)
+    val purchasePrice: Double = 0.0,  // السعر علينا للوحدة الأساسية (base currency)
+    val wholesalePrice: Double = 0.0, // سعر البيع بالجملة للوحدة الأساسية (base currency)
+    val salePrice: Double = 0.0,      // سعر البيع بالمفرد للوحدة الأساسية (base currency)
     val importerId: Long? = null,     // المستورد / المورد الأساسي
     val importerName: String = "",
     val importCostUsd: Double = 0.0,  // سعر الاستيراد المرجعي بالدولار (اختياري)
-    val stockQuantity: Double = 0.0,
+    val stockQuantity: Double = 0.0,  // الرصيد دائماً بالوحدة الأساسية (قطعة)
     val minStockLevel: Double = 5.0,
     val imagePath1: String = "",      // صورة المنتج الرئيسية
     val imagePath2: String = "",      // صورة المنتج الإضافية
+    val midUnitName: String = "",     // الوحدة المتوسطة (مثل: درزن / باكيت)
+    val midUnitFactor: Double = 0.0,  // عدد الوحدات الأساسية في الوحدة المتوسطة (مثل: 12)
+    val largeUnitName: String = "",   // الوحدة الكبرى (مثل: كارتون / صندوق)
+    val largeUnitFactor: Double = 0.0,// إجمالي الوحدات الأساسية في الوحدة الكبرى (مثل: 300)
+    val largeUnitContainsMid: Double = 0.0, // عدد الوحدات المتوسطة في الوحدة الكبرى (مثل: 25 درزن)
     val isActive: Boolean = true,
     val createdAt: Long = System.currentTimeMillis()
 )
@@ -184,10 +189,11 @@ data class InvoiceItemEntity(
     val productId: Long? = null,
     val productName: String,
     val unit: String = "قطعة",
-    val quantity: Double,
-    val unitPrice: Double,     // In invoice currency
-    val costPriceBase: Double, // Cost per unit in base currency at time of invoice
-    val lineTotal: Double      // In invoice currency
+    val quantity: Double,            // دائماً بالوحدة الأساسية لخصم المخزون بدقة
+    val unitPrice: Double,           // In invoice currency (per base unit)
+    val costPriceBase: Double,       // Cost per unit in base currency at time of invoice
+    val lineTotal: Double,           // In invoice currency
+    val quantityDisplay: String = "" // نص الكمية المختلطة (مثال: 1 درزن و 4 قطعة)
 )
 
 @Entity(

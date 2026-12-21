@@ -24,7 +24,7 @@ import com.almizan.accounting.data.local.entity.*
         CompanySettingsEntity::class,
         UserEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -89,13 +89,28 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE products ADD COLUMN midUnitName TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE products ADD COLUMN midUnitFactor REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE products ADD COLUMN largeUnitName TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE products ADD COLUMN largeUnitFactor REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE products ADD COLUMN largeUnitContainsMid REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE invoice_items ADD COLUMN quantityDisplay TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE company_settings ADD COLUMN qrSecondaryLabel TEXT NOT NULL DEFAULT 'واتساب / رابط إضافي'")
+                db.execSQL("ALTER TABLE company_settings ADD COLUMN qrSecondaryUrl TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE company_settings ADD COLUMN showSecondaryQrOnInvoices INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE company_settings ADD COLUMN invoiceQrSizePt INTEGER NOT NULL DEFAULT 66")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     "almizan_accounting.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build().also { INSTANCE = it }
             }
         }
     }

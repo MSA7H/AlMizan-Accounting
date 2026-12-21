@@ -219,6 +219,15 @@ fun InventoryScreen(
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
+                                        val packInfo = com.almizan.accounting.domain.UnitPackHelper.formatPackagingSummary(prod)
+                                        if (packInfo.isNotBlank()) {
+                                            Text(
+                                                packInfo,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = EmeraldPrimary,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
                                         if (prod.importerName.isNotBlank()) {
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
@@ -236,7 +245,7 @@ fun InventoryScreen(
                                         }
                                     }
                                     StatusBadge(
-                                        text = "${Formatters.formatNumber(prod.stockQuantity)} ${prod.unit}",
+                                        text = com.almizan.accounting.domain.UnitPackHelper.formatMixedQuantityAr(prod.stockQuantity, prod),
                                         color = if (isLow) LossRed else ProfitGreen
                                     )
                                 }
@@ -349,28 +358,82 @@ fun InventoryScreen(
     }
 
     adjustingProduct?.let { prod ->
-        var deltaText by remember { mutableStateOf("") }
-        var isIncrease by remember { mutableStateOf(true) }
-        var notes by remember { mutableStateOf("") }
+        var largeDeltaText by remember(prod.id) { mutableStateOf("0") }
+        var midDeltaText by remember(prod.id) { mutableStateOf("0") }
+        var baseDeltaText by remember(prod.id) { mutableStateOf("") }
+        var isIncrease by remember(prod.id) { mutableStateOf(true) }
+        var notes by remember(prod.id) { mutableStateOf("") }
+        val hasPack = com.almizan.accounting.domain.UnitPackHelper.hasPackaging(prod)
+        val totalBaseDelta = com.almizan.accounting.domain.UnitPackHelper.toBaseQuantity(
+            largeCount = largeDeltaText.toDoubleOrNull() ?: 0.0,
+            midCount = midDeltaText.toDoubleOrNull() ?: 0.0,
+            baseCount = baseDeltaText.toDoubleOrNull() ?: 0.0,
+            product = prod
+        )
 
         AlertDialog(
             onDismissRequest = { adjustingProduct = null },
             title = { Text("تسوية جرد: ${prod.name}", fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("الرصيد الحالي: ${Formatters.formatNumber(prod.stockQuantity)} ${prod.unit}")
+                    Text(
+                        "الرصيد الحالي: ${com.almizan.accounting.domain.UnitPackHelper.formatMixedQuantityAr(prod.stockQuantity, prod, includeBaseTotalIfPacked = true)}",
+                        fontWeight = FontWeight.SemiBold,
+                        color = EmeraldPrimary
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(selected = isIncrease, onClick = { isIncrease = true }, label = { Text("زيادة (+)") })
                         FilterChip(selected = !isIncrease, onClick = { isIncrease = false }, label = { Text("عجز / تلف (-)") })
                     }
-                    OutlinedTextField(
-                        value = deltaText,
-                        onValueChange = { deltaText = it },
-                        label = { Text("الكمية") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    if (hasPack) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (com.almizan.accounting.domain.UnitPackHelper.hasLargeUnit(prod)) {
+                                OutlinedTextField(
+                                    value = largeDeltaText,
+                                    onValueChange = { largeDeltaText = it },
+                                    label = { Text(prod.largeUnitName) },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            if (com.almizan.accounting.domain.UnitPackHelper.hasMidUnit(prod)) {
+                                OutlinedTextField(
+                                    value = midDeltaText,
+                                    onValueChange = { midDeltaText = it },
+                                    label = { Text(prod.midUnitName) },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            OutlinedTextField(
+                                value = baseDeltaText,
+                                onValueChange = { baseDeltaText = it },
+                                label = { Text(prod.unit) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (totalBaseDelta > 0.0) {
+                            Text(
+                                "إجمالي التسوية: ${com.almizan.accounting.domain.UnitPackHelper.formatMixedQuantityAr(totalBaseDelta, prod, includeBaseTotalIfPacked = true)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = InfoBlue,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = baseDeltaText,
+                            onValueChange = { baseDeltaText = it },
+                            label = { Text("الكمية (${prod.unit})") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                     OutlinedTextField(
                         value = notes,
                         onValueChange = { notes = it },
@@ -382,8 +445,8 @@ fun InventoryScreen(
             },
             confirmButton = {
                 Button(onClick = {
-                    val qty = deltaText.toDoubleOrNull()?.takeIf { it > 0 } ?: return@Button
-                    val signed = if (isIncrease) qty else -qty
+                    if (totalBaseDelta <= 0.0) return@Button
+                    val signed = if (isIncrease) totalBaseDelta else -totalBaseDelta
                     viewModel.adjustStock(prod.id, signed, notes) { adjustingProduct = null }
                 }) { Text("اعتماد التسوية") }
             },

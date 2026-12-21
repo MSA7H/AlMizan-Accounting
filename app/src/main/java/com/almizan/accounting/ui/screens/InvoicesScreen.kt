@@ -1,5 +1,6 @@
 package com.almizan.accounting.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import com.almizan.accounting.data.local.entity.*
 import com.almizan.accounting.domain.AccountingCalculator
 import com.almizan.accounting.domain.InvoiceDraftItem
+import com.almizan.accounting.domain.UnitPackHelper
 import com.almizan.accounting.ui.components.BarcodeScannerDialog
 import com.almizan.accounting.ui.components.DropdownPickerField
 import com.almizan.accounting.ui.components.EmptyStateCard
@@ -289,6 +291,8 @@ fun CreateInvoiceScreen(
     onDismiss: () -> Unit,
     onInvoiceCreated: (Long) -> Unit = { onDismiss() }
 ) {
+    BackHandler { onDismiss() }
+
     val context = LocalContext.current
     val isSale = invoiceType == InvoiceType.SALE
     val contacts = remember(state.contacts, isSale) {
@@ -323,6 +327,7 @@ fun CreateInvoiceScreen(
     var lastScanFeedback by remember { mutableStateOf("") }
     var showCustomLineDialog by remember { mutableStateOf(false) }
     var editingPriceIndex by remember { mutableStateOf<Int?>(null) }
+    var mixedQtyTarget by remember { mutableStateOf<Pair<ProductEntity, Int?>?>(null) } // (product, existingDraftIdx)
 
     val exchangeRate = exchangeRateText.toDoubleOrNull()?.takeIf { it > 0 } ?: state.settings.exchangeRate
     val discount = discountText.toDoubleOrNull() ?: 0.0
@@ -337,29 +342,53 @@ fun CreateInvoiceScreen(
         return AccountingCalculator.fromBaseCurrency(basePrice, targetCurrency, state.settings.baseCurrency, exchangeRate)
     }
 
-    fun addOrIncrementProduct(product: ProductEntity, clearSearch: Boolean = false) {
+    fun formatDisplayFor(prod: ProductEntity?, qty: Double): String {
+        if (prod == null || !UnitPackHelper.hasPackaging(prod)) return ""
+        return UnitPackHelper.formatMixedQuantityAr(qty, prod)
+    }
+
+    fun addDeltaToProduct(product: ProductEntity, deltaBaseQty: Double, clearSearch: Boolean = false) {
         val existingIdx = draftItems.indexOfFirst { it.productId == product.id }
         if (existingIdx >= 0) {
             val cur = draftItems[existingIdx]
-            val newQty = AccountingCalculator.round2(cur.quantity + 1.0)
-            draftItems[existingIdx] = cur.copy(quantity = newQty)
-            lastScanFeedback = "✓ ${product.name} (الكمية: ${Formatters.formatNumber(newQty)})"
-        } else {
+            val newQty = AccountingCalculator.round2(cur.quantity + deltaBaseQty)
+            if (newQty <= 0.0) {
+                draftItems.removeAt(existingIdx)
+            } else {
+                val disp = formatDisplayFor(product, newQty)
+                draftItems[existingIdx] = cur.copy(quantity = newQty, quantityDisplay = disp)
+                lastScanFeedback = "✓ ${product.name} (${disp.ifBlank { Formatters.formatNumber(newQty) }})"
+            }
+        } else if (deltaBaseQty > 0.0) {
             val unitPrice = resolveProductUnitPrice(product, priceTier, currency)
+            val disp = formatDisplayFor(product, deltaBaseQty)
             draftItems.add(
                 0,
                 InvoiceDraftItem(
                     productId = product.id,
                     productName = product.name,
                     unit = product.unit,
-                    quantity = 1.0,
+                    quantity = deltaBaseQty,
                     unitPrice = unitPrice,
-                    costPriceBase = product.purchasePrice
+                    costPriceBase = product.purchasePrice,
+                    quantityDisplay = disp
                 )
             )
-            lastScanFeedback = "✓ أُضيف: ${product.name} (${Formatters.formatMoney(unitPrice, currency)})"
+            lastScanFeedback = "✓ أُضيف: ${product.name} (${disp.ifBlank { Formatters.formatNumber(deltaBaseQty) }})"
         }
         if (clearSearch) searchProductQuery = ""
+    }
+
+    fun onProductTappedFromSearch(product: ProductEntity) {
+        searchProductQuery = ""
+        val existingIdx = draftItems.indexOfFirst { it.productId == product.id }.takeIf { it >= 0 }
+        // In Wholesale mode (or Purchase) when product has packaging units (Dozen/Carton),
+        // open the Mixed-Unit Quantity Picker immediately so user can enter e.g. "1 درزن و 4 قطعة" in 2 seconds!
+        if ((priceTier == PriceTier.WHOLESALE || !isSale) && UnitPackHelper.hasPackaging(product)) {
+            mixedQtyTarget = product to existingIdx
+        } else {
+            addDeltaToProduct(product, 1.0, clearSearch = true)
+        }
     }
 
     fun addOrIncrementByBarcode(scannedCode: String) {
@@ -376,7 +405,8 @@ fun CreateInvoiceScreen(
             viewModel.emitMessage("لم يتم العثور على منتج بالباركود: $clean")
             return
         }
-        addOrIncrementProduct(matched, clearSearch = false)
+        val step = if (priceTier == PriceTier.WHOLESALE && UnitPackHelper.hasMidUnit(matched)) matched.midUnitFactor else 1.0
+        addDeltaToProduct(matched, step, clearSearch = false)
         viewModel.emitMessage("تمت إضافة ${matched.name} ✓")
     }
 
@@ -545,7 +575,7 @@ fun CreateInvoiceScreen(
                             keyboardActions = KeyboardActions(
                                 onSearch = {
                                     if (instantSearchResults.size == 1) {
-                                        addOrIncrementProduct(instantSearchResults.first(), clearSearch = true)
+                                        onProductTappedFromSearch(instantSearchResults.first())
                                     } else if (searchProductQuery.isNotBlank()) {
                                         addOrIncrementByBarcode(searchProductQuery)
                                         searchProductQuery = ""
@@ -595,14 +625,15 @@ fun CreateInvoiceScreen(
 
                                 instantSearchResults.forEach { prod ->
                                     val unitPrice = resolveProductUnitPrice(prod, priceTier, currency)
-                                    val inInvoiceQty = draftItems.find { it.productId == prod.id }?.quantity ?: 0.0
+                                    val inInvoiceItem = draftItems.find { it.productId == prod.id }
+                                    val hasPack = UnitPackHelper.hasPackaging(prod)
                                     Surface(
                                         shape = RoundedCornerShape(12.dp),
                                         color = MaterialTheme.colorScheme.surface,
                                         tonalElevation = 1.dp,
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clickable { addOrIncrementProduct(prod, clearSearch = true) }
+                                            .clickable { onProductTappedFromSearch(prod) }
                                     ) {
                                         Row(
                                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -624,15 +655,23 @@ fun CreateInvoiceScreen(
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                                 Text(
-                                                    "${prod.sku.ifBlank { prod.category }} • متوفر: ${Formatters.formatNumber(prod.stockQuantity)} ${prod.unit}",
+                                                    "${prod.sku.ifBlank { prod.category }} • متوفر: ${UnitPackHelper.formatMixedQuantityAr(prod.stockQuantity, prod)}",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = if (prod.stockQuantity <= prod.minStockLevel) LossRed else MaterialTheme.colorScheme.onSurfaceVariant,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
-                                                if (inInvoiceQty > 0.0) {
+                                                if (UnitPackHelper.hasMidUnit(prod)) {
                                                     Text(
-                                                        "مضاف بالفاتورة: ${Formatters.formatNumber(inInvoiceQty)} ${prod.unit}",
+                                                        "الـ ${prod.midUnitName} (${Formatters.formatNumber(prod.midUnitFactor)}): ${Formatters.formatCompactMoney(unitPrice * prod.midUnitFactor, currency)}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = InfoBlue,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                }
+                                                if (inInvoiceItem != null && inInvoiceItem.quantity > 0.0) {
+                                                    Text(
+                                                        "مضاف: ${inInvoiceItem.quantityDisplay.ifBlank { "${Formatters.formatNumber(inInvoiceItem.quantity)} ${prod.unit}" }}",
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = ProfitGreen,
                                                         fontWeight = FontWeight.Bold
@@ -648,10 +687,10 @@ fun CreateInvoiceScreen(
                                                 )
                                                 Surface(
                                                     shape = RoundedCornerShape(8.dp),
-                                                    color = EmeraldDeep
+                                                    color = if (hasPack && priceTier == PriceTier.WHOLESALE) InfoBlue else EmeraldDeep
                                                 ) {
                                                     Text(
-                                                        "+ إضافة",
+                                                        if (hasPack && priceTier == PriceTier.WHOLESALE) "تحديد كمية" else "+ إضافة",
                                                         color = Color.White,
                                                         style = MaterialTheme.typography.labelSmall,
                                                         fontWeight = FontWeight.Bold,
@@ -674,7 +713,7 @@ fun CreateInvoiceScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                "ابدأ بكتابة أي حرف من اسم الصنف في مربع البحث أعلاه لتظهر النتائج فوراً، أو امسح الباركود بالكاميرا.",
+                                "ابدأ بكتابة أي حرف من اسم الصنف في مربع البحث أعلاه لتظهر النتائج فوراً، أو امسح الباركود بالكاميرا. عند اختيار الجملة يمكنك إدخال كميات مختلطة مثل (1 درزن و 4 قطعة).",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(12.dp)
@@ -684,72 +723,122 @@ fun CreateInvoiceScreen(
                         HorizontalDivider()
                         draftItems.forEachIndexed { idx, item ->
                             val linkedProd = item.productId?.let { productMap[it] }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (linkedProd != null) {
-                                    ProductThumbnail(
-                                        imagePath1 = linkedProd.imagePath1,
-                                        imagePath2 = linkedProd.imagePath2,
-                                        productName = linkedProd.name,
-                                        size = 40.dp
-                                    )
-                                }
-                                Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clickable { editingPriceIndex = idx }
+                            val hasPack = linkedProd != null && UnitPackHelper.hasPackaging(linkedProd)
+                            Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        item.productName,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        "${Formatters.formatMoney(item.unitPrice, currency)} / ${item.unit} (اضغط لتعديل السعر)",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    IconButton(
-                                        onClick = {
-                                            if (item.quantity > 1.0) {
-                                                draftItems[idx] = item.copy(quantity = AccountingCalculator.round2(item.quantity - 1.0))
-                                            } else {
-                                                draftItems.removeAt(idx)
+                                    if (linkedProd != null) {
+                                        ProductThumbnail(
+                                            imagePath1 = linkedProd.imagePath1,
+                                            imagePath2 = linkedProd.imagePath2,
+                                            productName = linkedProd.name,
+                                            size = 40.dp
+                                        )
+                                    }
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable {
+                                                if (hasPack && linkedProd != null) {
+                                                    mixedQtyTarget = linkedProd to idx
+                                                } else {
+                                                    editingPriceIndex = idx
+                                                }
                                             }
-                                        },
-                                        modifier = Modifier.size(30.dp)
                                     ) {
-                                        Icon(Icons.Default.RemoveCircleOutline, contentDescription = "إنقاص", tint = GoldAccent, modifier = Modifier.size(20.dp))
+                                        Text(
+                                            item.productName,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (item.quantityDisplay.isNotBlank()) {
+                                            Text(
+                                                "${item.quantityDisplay} (${Formatters.formatNumber(item.quantity)} ${item.unit})",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = InfoBlue,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                        Text(
+                                            "${Formatters.formatMoney(item.unitPrice, currency)} / ${item.unit}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
-                                    Text(Formatters.formatNumber(item.quantity), fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 3.dp))
-                                    IconButton(
-                                        onClick = {
-                                            draftItems[idx] = item.copy(quantity = AccountingCalculator.round2(item.quantity + 1.0))
-                                        },
-                                        modifier = Modifier.size(30.dp)
-                                    ) {
-                                        Icon(Icons.Default.AddCircleOutline, contentDescription = "زيادة", tint = ProfitGreen, modifier = Modifier.size(20.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            onClick = {
+                                                if (item.quantity > 1.0) {
+                                                    val nq = AccountingCalculator.round2(item.quantity - 1.0)
+                                                    draftItems[idx] = item.copy(
+                                                        quantity = nq,
+                                                        quantityDisplay = formatDisplayFor(linkedProd, nq)
+                                                    )
+                                                } else {
+                                                    draftItems.removeAt(idx)
+                                                }
+                                            },
+                                            modifier = Modifier.size(30.dp)
+                                        ) {
+                                            Icon(Icons.Default.RemoveCircleOutline, contentDescription = "إنقاص", tint = GoldAccent, modifier = Modifier.size(20.dp))
+                                        }
+                                        Text(Formatters.formatNumber(item.quantity), fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 3.dp))
+                                        IconButton(
+                                            onClick = {
+                                                val nq = AccountingCalculator.round2(item.quantity + 1.0)
+                                                draftItems[idx] = item.copy(
+                                                    quantity = nq,
+                                                    quantityDisplay = formatDisplayFor(linkedProd, nq)
+                                                )
+                                            },
+                                            modifier = Modifier.size(30.dp)
+                                        ) {
+                                            Icon(Icons.Default.AddCircleOutline, contentDescription = "زيادة", tint = ProfitGreen, modifier = Modifier.size(20.dp))
+                                        }
+                                    }
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Text(
+                                            Formatters.formatCompactMoney(item.quantity * item.unitPrice, currency),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = EmeraldPrimary
+                                        )
+                                    }
+                                    IconButton(onClick = { draftItems.removeAt(idx) }, modifier = Modifier.size(26.dp)) {
+                                        Icon(Icons.Default.Delete, contentDescription = "حذف", tint = LossRed, modifier = Modifier.size(18.dp))
                                     }
                                 }
-                                Column(horizontalAlignment = Alignment.End) {
-                                    Text(
-                                        Formatters.formatCompactMoney(item.quantity * item.unitPrice, currency),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = EmeraldPrimary
-                                    )
-                                }
-                                IconButton(onClick = { draftItems.removeAt(idx) }, modifier = Modifier.size(26.dp)) {
-                                    Icon(Icons.Default.Delete, contentDescription = "حذف", tint = LossRed, modifier = Modifier.size(18.dp))
+
+                                // Quick Mixed-Unit Wholesale Controls right under packaged items!
+                                if (hasPack && linkedProd != null) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        AssistChip(
+                                            onClick = { mixedQtyTarget = linkedProd to idx },
+                                            label = { Text("تحديد مختلط (درزن/قطع)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold) },
+                                            leadingIcon = { Icon(Icons.Default.Layers, contentDescription = null, modifier = Modifier.size(14.dp), tint = InfoBlue) }
+                                        )
+                                        if (UnitPackHelper.hasMidUnit(linkedProd)) {
+                                            AssistChip(
+                                                onClick = { addDeltaToProduct(linkedProd, linkedProd.midUnitFactor) },
+                                                label = { Text("+1 ${linkedProd.midUnitName}", style = MaterialTheme.typography.labelSmall) }
+                                            )
+                                        }
+                                        if (UnitPackHelper.hasLargeUnit(linkedProd)) {
+                                            AssistChip(
+                                                onClick = { addDeltaToProduct(linkedProd, linkedProd.largeUnitFactor) },
+                                                label = { Text("+1 ${linkedProd.largeUnitName}", style = MaterialTheme.typography.labelSmall) }
+                                            )
+                                        }
+                                    }
                                 }
                             }
                             if (idx < draftItems.lastIndex) {
@@ -1037,6 +1126,7 @@ fun CreateInvoiceScreen(
     editingPriceIndex?.let { idx ->
         val current = draftItems.getOrNull(idx)
         if (current != null) {
+            val linkedProd = current.productId?.let { productMap[it] }
             var qTxt by remember(idx) { mutableStateOf(Formatters.formatNumber(current.quantity).replace(",", "")) }
             var pTxt by remember(idx) { mutableStateOf(Formatters.formatNumber(current.unitPrice).replace(",", "")) }
             AlertDialog(
@@ -1052,12 +1142,226 @@ fun CreateInvoiceScreen(
                     Button(onClick = {
                         val nq = qTxt.toDoubleOrNull()?.takeIf { it > 0 } ?: current.quantity
                         val np = pTxt.toDoubleOrNull()?.takeIf { it >= 0 } ?: current.unitPrice
-                        draftItems[idx] = current.copy(quantity = nq, unitPrice = np)
+                        draftItems[idx] = current.copy(quantity = nq, unitPrice = np, quantityDisplay = formatDisplayFor(linkedProd, nq))
                         editingPriceIndex = null
                     }) { Text("تحديث") }
                 },
                 dismissButton = { TextButton(onClick = { editingPriceIndex = null }) { Text("إلغاء") } }
             )
+        }
+    }
+
+    mixedQtyTarget?.let { (prod, existingIdx) ->
+        val existingItem = existingIdx?.let { draftItems.getOrNull(it) }
+        val defaultPrice = existingItem?.unitPrice ?: resolveProductUnitPrice(prod, priceTier, currency)
+        val initialBaseQty = existingItem?.quantity
+            ?: if (priceTier == PriceTier.WHOLESALE && UnitPackHelper.hasMidUnit(prod)) prod.midUnitFactor else 1.0
+
+        MixedUnitQuantityDialog(
+            product = prod,
+            initialBaseQty = initialBaseQty,
+            initialUnitPrice = defaultPrice,
+            currency = currency,
+            onDismiss = { mixedQtyTarget = null },
+            onConfirm = { totalBaseQty, unitPricePerBase, displayLabel ->
+                if (existingIdx != null && existingIdx in draftItems.indices) {
+                    draftItems[existingIdx] = draftItems[existingIdx].copy(
+                        quantity = totalBaseQty,
+                        unitPrice = unitPricePerBase,
+                        quantityDisplay = displayLabel
+                    )
+                } else {
+                    draftItems.add(
+                        0,
+                        InvoiceDraftItem(
+                            productId = prod.id,
+                            productName = prod.name,
+                            unit = prod.unit,
+                            quantity = totalBaseQty,
+                            unitPrice = unitPricePerBase,
+                            costPriceBase = prod.purchasePrice,
+                            quantityDisplay = displayLabel
+                        )
+                    )
+                }
+                mixedQtyTarget = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun MixedUnitQuantityDialog(
+    product: ProductEntity,
+    initialBaseQty: Double,
+    initialUnitPrice: Double,
+    currency: String,
+    onDismiss: () -> Unit,
+    onConfirm: (totalBaseQty: Double, unitPricePerBase: Double, displayLabel: String) -> Unit
+) {
+    val initBreak = remember(product.id, initialBaseQty) {
+        UnitPackHelper.breakdown(initialBaseQty, product)
+    }
+    var largeText by remember(product.id, initialBaseQty) { mutableStateOf(initBreak.largeCount.toString()) }
+    var midText by remember(product.id, initialBaseQty) { mutableStateOf(initBreak.midCount.toString()) }
+    var baseText by remember(product.id, initialBaseQty) {
+        mutableStateOf(
+            if (initBreak.baseCount == 0.0) "0"
+            else Formatters.formatNumber(initBreak.baseCount).replace(",", "")
+        )
+    }
+    var unitPriceText by remember(product.id, initialUnitPrice) {
+        mutableStateOf(Formatters.formatNumber(initialUnitPrice).replace(",", ""))
+    }
+
+    val largeCnt = largeText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val midCnt = midText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val baseCnt = baseText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val totalBase = UnitPackHelper.toBaseQuantity(largeCnt, midCnt, baseCnt, product)
+    val displayLabel = UnitPackHelper.formatMixedQuantityAr(totalBase, product)
+    val unitPriceVal = unitPriceText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: initialUnitPrice
+    val lineTotal = AccountingCalculator.round2(totalBase * unitPriceVal)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text("تحديد كمية مختلطة: ${product.name}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                val summary = UnitPackHelper.formatPackagingSummary(product)
+                if (summary.isNotBlank()) {
+                    Text(summary, style = MaterialTheme.typography.labelSmall, color = EmeraldPrimary, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    "المتوفر بالمخزون: ${UnitPackHelper.formatMixedQuantityAr(product.stockQuantity, product, includeBaseTotalIfPacked = true)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                // Large Unit Row (e.g., كارتون)
+                if (UnitPackHelper.hasLargeUnit(product)) {
+                    PackUnitStepperRow(
+                        label = "${product.largeUnitName} (${Formatters.formatNumber(product.largeUnitFactor)} ${product.unit})",
+                        valueText = largeText,
+                        onValueChange = { largeText = it },
+                        onStep = { delta ->
+                            val next = ((largeText.toDoubleOrNull() ?: 0.0) + delta).coerceAtLeast(0.0)
+                            largeText = Formatters.formatNumber(next).replace(",", "")
+                        }
+                    )
+                }
+
+                // Mid Unit Row (e.g., درزن)
+                if (UnitPackHelper.hasMidUnit(product)) {
+                    PackUnitStepperRow(
+                        label = "${product.midUnitName} (${Formatters.formatNumber(product.midUnitFactor)} ${product.unit})",
+                        valueText = midText,
+                        onValueChange = { midText = it },
+                        onStep = { delta ->
+                            val next = ((midText.toDoubleOrNull() ?: 0.0) + delta).coerceAtLeast(0.0)
+                            midText = Formatters.formatNumber(next).replace(",", "")
+                        }
+                    )
+                }
+
+                // Base Unit Row (e.g., قطعة)
+                PackUnitStepperRow(
+                    label = "${product.unit} (الوحدة الأساسية = 1)",
+                    valueText = baseText,
+                    onValueChange = { baseText = it },
+                    onStep = { delta ->
+                        val next = ((baseText.toDoubleOrNull() ?: 0.0) + delta).coerceAtLeast(0.0)
+                        baseText = Formatters.formatNumber(next).replace(",", "")
+                    }
+                )
+
+                OutlinedTextField(
+                    value = unitPriceText,
+                    onValueChange = { unitPriceText = it },
+                    label = { Text("سعر الـ ${product.unit} الواحدة ($currency)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                // Live Calculated Mixed Summary Banner
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = EmeraldLight.copy(alpha = 0.6f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("الكمية المطلوبة: $displayLabel", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.ExtraBold, color = EmeraldDeep)
+                        Text(
+                            "الإجمالي بالوحدة الأساسية: ${Formatters.formatNumber(totalBase)} ${product.unit}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = EmeraldDeep
+                        )
+                        if (UnitPackHelper.hasMidUnit(product)) {
+                            Text(
+                                "سعر الـ ${product.midUnitName}: ${Formatters.formatMoney(unitPriceVal * product.midUnitFactor, currency)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = InfoBlue,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        HorizontalDivider(color = EmeraldDeep.copy(alpha = 0.2f))
+                        Text(
+                            "إجمالي السعر: ${Formatters.formatMoney(lineTotal, currency)}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = ProfitGreen
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = totalBase > 0.0,
+                colors = ButtonDefaults.buttonColors(containerColor = EmeraldDeep),
+                onClick = { onConfirm(totalBase, unitPriceVal, displayLabel) }
+            ) {
+                Text("اعتماد ($displayLabel)", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("إلغاء") }
+        }
+    )
+}
+
+@Composable
+private fun PackUnitStepperRow(
+    label: String,
+    valueText: String,
+    onValueChange: (String) -> Unit,
+    onStep: (Double) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        IconButton(onClick = { onStep(-1.0) }, modifier = Modifier.size(36.dp)) {
+            Icon(Icons.Default.RemoveCircleOutline, contentDescription = "ناقص", tint = GoldAccent)
+        }
+        OutlinedTextField(
+            value = valueText,
+            onValueChange = onValueChange,
+            label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            singleLine = true,
+            modifier = Modifier.weight(1f)
+        )
+        IconButton(onClick = { onStep(1.0) }, modifier = Modifier.size(36.dp)) {
+            Icon(Icons.Default.AddCircleOutline, contentDescription = "زائد", tint = ProfitGreen)
         }
     }
 }
@@ -1079,6 +1383,8 @@ fun InvoiceDetailScreen(
     viewModel: AccountingViewModel,
     onBack: () -> Unit
 ) {
+    BackHandler { onBack() }
+
     val context = LocalContext.current
     var showPayDialog by remember { mutableStateOf(false) }
     var showVoidConfirm by remember { mutableStateOf(false) }
@@ -1209,8 +1515,13 @@ fun InvoiceDetailScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(item.productName, fontWeight = FontWeight.SemiBold)
+                                val qtyLabel = if (item.quantityDisplay.isNotBlank()) {
+                                    "${item.quantityDisplay} (${Formatters.formatNumber(item.quantity)} ${item.unit})"
+                                } else {
+                                    "${Formatters.formatNumber(item.quantity)} ${item.unit}"
+                                }
                                 Text(
-                                    "${Formatters.formatNumber(item.quantity)} ${item.unit} × ${Formatters.formatMoney(item.unitPrice, invoice.currency)}",
+                                    "$qtyLabel × ${Formatters.formatMoney(item.unitPrice, invoice.currency)}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

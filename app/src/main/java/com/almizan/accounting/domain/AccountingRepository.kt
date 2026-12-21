@@ -383,7 +383,8 @@ class AccountingRepository(private val db: AppDatabase) {
                         quantity = item.quantity,
                         unitPrice = item.unitPrice,
                         costPriceBase = item.costPriceBase,
-                        lineTotal = AccountingCalculator.round2(item.quantity * item.unitPrice)
+                        lineTotal = AccountingCalculator.round2(item.quantity * item.unitPrice),
+                        quantityDisplay = item.quantityDisplay
                     )
                 }
             )

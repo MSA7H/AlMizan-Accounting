@@ -1,5 +1,6 @@
 package com.almizan.accounting.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -49,6 +50,7 @@ fun AccountingScreen(
     var ledgerAccount by remember { mutableStateOf<AccountEntity?>(null) }
 
     ledgerAccount?.let { acc ->
+        BackHandler { ledgerAccount = null }
         AccountLedgerScreen(
             account = acc,
             state = state,

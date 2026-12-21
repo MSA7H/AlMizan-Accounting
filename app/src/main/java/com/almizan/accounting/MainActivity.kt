@@ -1,7 +1,9 @@
 package com.almizan.accounting
 
+import android.app.Activity
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
@@ -31,6 +34,7 @@ import com.almizan.accounting.ui.screens.*
 import com.almizan.accounting.ui.theme.*
 import com.almizan.accounting.ui.viewmodel.AccountingViewModel
 import com.almizan.accounting.ui.viewmodel.AppUiState
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -66,6 +70,9 @@ private fun AlMizanRoot(
     state: AppUiState,
     viewModel: AccountingViewModel
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
     if (!state.isReady) {
         Box(
             modifier = Modifier.fillMaxSize().background(EmeraldDeep),
@@ -91,15 +98,53 @@ private fun AlMizanRoot(
     }
 
     var currentTab by remember { mutableStateOf(MainTab.DASHBOARD) }
+    val tabHistory = remember { mutableStateListOf<MainTab>() }
     var subScreen by remember { mutableStateOf(SubScreen.NONE) }
     var contactsInitialTab by remember { mutableStateOf(0) }
     var pendingInvoiceCreateType by remember { mutableStateOf<String?>(null) }
     var accountingInitialTab by remember { mutableStateOf(0) }
+    var lastBackPressMs by remember { mutableStateOf(0L) }
+
+    fun navigateToTab(target: MainTab) {
+        if (target != currentTab) {
+            tabHistory.add(currentTab)
+            if (tabHistory.size > 12) tabHistory.removeAt(0)
+            currentTab = target
+        }
+        subScreen = SubScreen.NONE
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(Unit) {
         viewModel.messages.collect { msg ->
             snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
+        }
+    }
+
+    // Step-by-step Hardware / Gesture Back Navigation (Never abruptly exits app!)
+    BackHandler(enabled = true) {
+        when {
+            subScreen != SubScreen.NONE -> {
+                subScreen = SubScreen.NONE
+            }
+            tabHistory.isNotEmpty() -> {
+                currentTab = tabHistory.removeAt(tabHistory.lastIndex)
+            }
+            currentTab != MainTab.DASHBOARD -> {
+                currentTab = MainTab.DASHBOARD
+            }
+            else -> {
+                val now = System.currentTimeMillis()
+                if (now - lastBackPressMs <= 2200L) {
+                    (context as? Activity)?.finish()
+                } else {
+                    lastBackPressMs = now
+                    scope.launch {
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                        snackbarHostState.showSnackbar("اضغط زر الرجوع مرة أخرى للخروج من التطبيق", duration = SnackbarDuration.Short)
+                    }
+                }
+            }
         }
     }
 
@@ -111,10 +156,7 @@ private fun AlMizanRoot(
                     MainTab.entries.forEach { tab ->
                         NavigationBarItem(
                             selected = currentTab == tab,
-                            onClick = {
-                                currentTab = tab
-                                subScreen = SubScreen.NONE
-                            },
+                            onClick = { navigateToTab(tab) },
                             icon = { Icon(tab.icon, contentDescription = tab.label) },
                             label = { Text(tab.label, style = MaterialTheme.typography.labelSmall) }
                         )
@@ -151,21 +193,21 @@ private fun AlMizanRoot(
                         state = state,
                         onCreateSaleInvoice = {
                             pendingInvoiceCreateType = InvoiceType.SALE
-                            currentTab = MainTab.INVOICES
+                            navigateToTab(MainTab.INVOICES)
                         },
                         onCreatePurchaseInvoice = {
                             pendingInvoiceCreateType = InvoiceType.PURCHASE
-                            currentTab = MainTab.INVOICES
+                            navigateToTab(MainTab.INVOICES)
                         },
                         onOpenVouchers = {
                             accountingInitialTab = 0
-                            currentTab = MainTab.ACCOUNTING
+                            navigateToTab(MainTab.ACCOUNTING)
                         },
                         onOpenJournal = {
                             accountingInitialTab = 1
-                            currentTab = MainTab.ACCOUNTING
+                            navigateToTab(MainTab.ACCOUNTING)
                         },
-                        onOpenInventory = { currentTab = MainTab.INVENTORY },
+                        onOpenInventory = { navigateToTab(MainTab.INVENTORY) },
                         onOpenInstallments = { subScreen = SubScreen.INSTALLMENTS },
                         onOpenReports = {
                             if (UserRole.canAccessReports(state.activeUser?.role ?: UserRole.ADMIN)) {
@@ -222,7 +264,7 @@ private fun AlMizanRoot(
                         onOpenSettings = { subScreen = SubScreen.SETTINGS },
                         onOpenChartOfAccounts = {
                             accountingInitialTab = 2
-                            currentTab = MainTab.ACCOUNTING
+                            navigateToTab(MainTab.ACCOUNTING)
                         },
                         onLockApp = { viewModel.lockApp() }
                     )
@@ -341,8 +383,8 @@ private fun MoreHubScreen(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
                 ) {
                     Column(modifier = Modifier.fillMaxWidth().padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("نظام الميزان للمحاسبة المتكامل v1.3.1", fontWeight = FontWeight.Bold, color = EmeraldPrimary)
-                        Text("بحث فوري • استوديو صور • واتساب مباشر • طباعة A4 أبيض وأسود 600 DPI • باركود TSPL موسط", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("نظام الميزان للمحاسبة المتكامل v1.4", fontWeight = FontWeight.Bold, color = EmeraldPrimary)
+                        Text("وحدات تعبئة (قطعة/درزن/كارتون) • بيع مختلط • QR مزدوج للفاتورة • 600 DPI • بحث فوري", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }

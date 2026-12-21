@@ -89,8 +89,9 @@ data class InvoiceDraftItem(
     val productName: String,
     val unit: String = "قطعة",
     val quantity: Double,
-    val unitPrice: Double,     // In invoice currency
-    val costPriceBase: Double  // Product purchase cost in base currency
+    val unitPrice: Double,          // In invoice currency (per base unit)
+    val costPriceBase: Double,      // Product purchase cost in base currency
+    val quantityDisplay: String = "" // نص الكمية المختلطة (مثال: 1 درزن و 4 قطعة)
 )
 
 data class InvoiceCalculation(

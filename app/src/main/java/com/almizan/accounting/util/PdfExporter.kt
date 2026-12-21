@@ -117,15 +117,27 @@ object PdfExporter {
         settings: CompanySettingsEntity,
         pal: Palette,
         documentTitle: String,
-        subtitle: String
+        subtitle: String,
+        isInvoice: Boolean = false
     ): Float {
         val margin = settings.invoiceMarginPt.coerceIn(16, 44).toFloat()
         val fs = settings.invoiceFontScale.coerceIn(0.8f, 1.35f)
-        val qrBmp = if (settings.showQrOnInvoices && settings.qrChannelUrl.isNotBlank()) {
-            QrCodeGenerator.generateQrBitmap(settings.qrChannelUrl, 200)
-        } else null
+        val qrSizePt = settings.invoiceQrSizePt.coerceIn(44, 96).toFloat()
 
-        val bannerH = if (qrBmp != null) 108f else 94f
+        val qrList = mutableListOf<Pair<Bitmap, String>>()
+        if (settings.showQrOnInvoices && settings.qrChannelUrl.isNotBlank()) {
+            QrCodeGenerator.generateQrBitmap(settings.qrChannelUrl, 320)?.let {
+                qrList.add(it to settings.qrChannelLabel.ifBlank { "قناة التلغرام" })
+            }
+        }
+        // Second QR appears ONLY on Invoices (beside Telegram QR)
+        if (isInvoice && settings.showSecondaryQrOnInvoices && settings.qrSecondaryUrl.isNotBlank()) {
+            QrCodeGenerator.generateQrBitmap(settings.qrSecondaryUrl, 320)?.let {
+                qrList.add(it to settings.qrSecondaryLabel.ifBlank { "QR الثاني" })
+            }
+        }
+
+        val bannerH = if (qrList.isNotEmpty()) maxOf(96f, qrSizePt + 36f) else 94f
         if (pal.monochrome) {
             // Crisp toner-saving White Header with Bold Black Laser Border
             canvas.drawRect(margin, 14f, PAGE_WIDTH - margin, 14f + bannerH, fillPaint(Color.WHITE))
@@ -140,42 +152,68 @@ object PdfExporter {
         val innerRight = PAGE_WIDTH - margin - (if (pal.monochrome) 10f else 0f)
         val innerLeft = margin + (if (pal.monochrome) 10f else 0f)
 
+        // Draw 1 or 2 QR Codes side-by-side on left side of header using configured size
+        val qrGap = 8f
+        var curQrX = innerLeft
+        if (qrList.isNotEmpty()) {
+            val boxTop = topOffset + ((bannerH - (qrSizePt + 16f)) / 2f).coerceAtLeast(8f)
+            val lblPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = (qrSizePt * 0.115f).coerceIn(7.0f, 9.5f)
+                color = if (pal.monochrome) Color.BLACK else Color.parseColor("#FDE68A")
+                textAlign = Paint.Align.CENTER
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            qrList.forEach { (bmp, label) ->
+                canvas.drawRoundRect(
+                    RectF(curQrX, boxTop, curQrX + qrSizePt, boxTop + qrSizePt),
+                    5f, 5f, fillPaint(Color.WHITE)
+                )
+                if (pal.monochrome) {
+                    canvas.drawRoundRect(
+                        RectF(curQrX, boxTop, curQrX + qrSizePt, boxTop + qrSizePt),
+                        5f, 5f, strokePaint(Color.BLACK, 1f)
+                    )
+                }
+                val pad = (qrSizePt * 0.055f).coerceIn(3f, 5f)
+                val dst = RectF(curQrX + pad, boxTop + pad, curQrX + qrSizePt - pad, boxTop + qrSizePt - pad)
+                canvas.drawBitmap(bmp, null, dst, null)
+                canvas.drawText(label.take(15), curQrX + qrSizePt / 2f, boxTop + qrSizePt + 12f, lblPaint)
+                bmp.recycle()
+                curQrX += qrSizePt + qrGap
+            }
+        }
+
+        val titleX = if (qrList.isNotEmpty()) curQrX + 4f else innerLeft
+        val remainingSpan = (innerRight - titleX).coerceAtLeast(180f)
+        val compactScale = if (qrList.size >= 2 && remainingSpan < 340f) 0.86f else 1.0f
+
         // Company Info (Right side - RTL)
-        canvas.drawText(settings.companyName, innerRight, topOffset + 32f, rightPaint(16.5f * fs, pal.bannerTitleText, true))
-        canvas.drawText(settings.businessActivity, innerRight, topOffset + 52f, rightPaint(9.8f * fs, pal.bannerSubText))
+        val companyPaint = rightPaint(16.0f * fs * compactScale, pal.bannerTitleText, true)
+        while (companyPaint.measureText(settings.companyName) > remainingSpan * 0.56f && companyPaint.textSize > 10.5f) {
+            companyPaint.textSize -= 0.8f
+        }
+        canvas.drawText(settings.companyName, innerRight, topOffset + 32f, companyPaint)
+        canvas.drawText(settings.businessActivity, innerRight, topOffset + 52f, rightPaint(9.5f * fs * compactScale, pal.bannerSubText))
         val contactParts = mutableListOf(settings.address, settings.phone)
         if (settings.invoiceShowTaxNumber && settings.taxNumber.isNotBlank()) {
             contactParts.add("ضريبي: ${settings.taxNumber}")
         }
         val contactLine = contactParts.filter { it.isNotBlank() }.joinToString(" | ")
-        canvas.drawText(contactLine, innerRight, topOffset + 72f, rightPaint(9.2f * fs, pal.bannerSubText))
-
-        val titleX = if (qrBmp != null) innerLeft + 82f else innerLeft
-        if (qrBmp != null) {
-            val boxLeft = innerLeft
-            val boxTop = topOffset + 10f
-            val boxSize = 70f
-            canvas.drawRoundRect(RectF(boxLeft, boxTop, boxLeft + boxSize, boxTop + boxSize), 5f, 5f, fillPaint(Color.WHITE))
-            if (pal.monochrome) {
-                canvas.drawRoundRect(RectF(boxLeft, boxTop, boxLeft + boxSize, boxTop + boxSize), 5f, 5f, strokePaint(Color.BLACK, 1f))
-            }
-            val dst = RectF(boxLeft + 4f, boxTop + 4f, boxLeft + boxSize - 4f, boxTop + boxSize - 4f)
-            canvas.drawBitmap(qrBmp, null, dst, null)
-            val lblPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                textSize = 7.8f
-                color = if (pal.monochrome) Color.BLACK else Color.parseColor("#FDE68A")
-                textAlign = Paint.Align.CENTER
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            }
-            canvas.drawText(settings.qrChannelLabel.ifBlank { "قناة التلغرام" }.take(16), boxLeft + boxSize / 2f, boxTop + boxSize + 13f, lblPaint)
-            qrBmp.recycle()
+        val contactPaint = rightPaint(9.0f * fs * compactScale, pal.bannerSubText)
+        while (contactPaint.measureText(contactLine) > remainingSpan * 0.62f && contactPaint.textSize > 7.5f) {
+            contactPaint.textSize -= 0.5f
         }
+        canvas.drawText(contactLine, innerRight, topOffset + 72f, contactPaint)
 
-        // Document Title (Left side)
+        // Document Title (To the right of QR boxes)
         val docTitleColor = if (pal.monochrome) Color.BLACK else Color.parseColor("#FDE68A")
-        canvas.drawText(documentTitle, titleX, topOffset + 36f, leftPaint(14.5f * fs, docTitleColor, true))
-        canvas.drawText(subtitle, titleX, topOffset + 56f, leftPaint(9.5f * fs, pal.bannerTitleText, pal.monochrome))
-        canvas.drawText("تاريخ الطباعة: ${Formatters.formatDate(System.currentTimeMillis())}", titleX, topOffset + 75f, leftPaint(8.5f * fs, pal.bannerSubText))
+        val titlePaint = leftPaint(14.0f * fs * compactScale, docTitleColor, true)
+        while (titlePaint.measureText(documentTitle) > remainingSpan * 0.44f && titlePaint.textSize > 9.5f) {
+            titlePaint.textSize -= 0.8f
+        }
+        canvas.drawText(documentTitle, titleX, topOffset + 36f, titlePaint)
+        canvas.drawText(subtitle, titleX, topOffset + 56f, leftPaint(9.0f * fs * compactScale, pal.bannerTitleText, pal.monochrome))
+        canvas.drawText("تاريخ الطباعة: ${Formatters.formatDate(System.currentTimeMillis())}", titleX, topOffset + 75f, leftPaint(8.2f * fs * compactScale, pal.bannerSubText))
 
         return topOffset + bannerH + 20f
     }
@@ -213,7 +251,7 @@ object PdfExporter {
         } else {
             "رقم الفاتورة: ${invoice.invoiceNumber}"
         }
-        var y = drawHeader(canvas, settings, pal, docTitle, typeSubtitle)
+        var y = drawHeader(canvas, settings, pal, docTitle, typeSubtitle, isInvoice = true)
 
         // Invoice Info Box
         canvas.drawRect(margin, y, PAGE_WIDTH - margin, y + 68f, fillPaint(pal.lightBoxBg))
@@ -244,7 +282,7 @@ object PdfExporter {
             val hp = rightPaint(10f * fs, pal.tableHeaderText, true)
             c.drawText("#", PAGE_WIDTH - margin - 8f, topY + 17f, hp)
             c.drawText("الصنف / البيان", PAGE_WIDTH - margin - 34f, topY + 17f, hp)
-            c.drawText("الكمية", 278f, topY + 17f, hp)
+            c.drawText("الكمية", 308f, topY + 17f, hp)
             c.drawText("سعر الوحدة", 198f, topY + 17f, hp)
             c.drawText("الإجمالي", margin + 96f, topY + 17f, hp)
             return topY + 26f
@@ -260,7 +298,7 @@ object PdfExporter {
                 pageNum++
                 page = doc.startPage(PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNum).create())
                 canvas = page.canvas
-                y = drawHeader(canvas, settings, pal, docTitle, "رقم الفاتورة: ${invoice.invoiceNumber} (تابع)")
+                y = drawHeader(canvas, settings, pal, docTitle, "رقم الفاتورة: ${invoice.invoiceNumber} (تابع)", isInvoice = true)
                 y = drawItemsHeader(canvas, y)
             }
 
@@ -272,10 +310,19 @@ object PdfExporter {
             val rp = rightPaint(9.5f * fs, pal.textDark)
             val textY = y + rowH * 0.68f
             canvas.drawText("${idx + 1}", PAGE_WIDTH - margin - 8f, textY, rp)
-            val nameTrunc = if (item.productName.length > 34) item.productName.take(32) + ".." else item.productName
+            val nameTrunc = if (item.productName.length > 30) item.productName.take(28) + ".." else item.productName
             canvas.drawText(nameTrunc, PAGE_WIDTH - margin - 34f, textY, rp)
-            val qtyStr = if (settings.invoiceShowItemUnit) "${Formatters.formatNumber(item.quantity)} ${item.unit}" else Formatters.formatNumber(item.quantity)
-            canvas.drawText(qtyStr, 278f, textY, rp)
+
+            val qtyStr = when {
+                item.quantityDisplay.isNotBlank() -> item.quantityDisplay
+                settings.invoiceShowItemUnit -> "${Formatters.formatNumber(item.quantity)} ${item.unit}"
+                else -> Formatters.formatNumber(item.quantity)
+            }
+            val qtyPaint = rightPaint(9.2f * fs, pal.textDark)
+            while (qtyPaint.measureText(qtyStr) > 104f && qtyPaint.textSize > 6.8f) {
+                qtyPaint.textSize -= 0.5f
+            }
+            canvas.drawText(qtyStr, 308f, textY, qtyPaint)
             canvas.drawText(Formatters.formatMoney(item.unitPrice, invoice.currency), 198f, textY, rp)
             canvas.drawText(Formatters.formatMoney(item.lineTotal, invoice.currency), margin + 96f, textY, rightPaint(9.5f * fs, pal.textDark, true))
             y += rowH

@@ -1,5 +1,6 @@
 package com.almizan.accounting.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -54,6 +55,7 @@ fun ContactsScreen(
 
     val viewingContact = viewingContactId?.let { id -> state.contacts.find { it.id == id } }
     if (viewingContact != null) {
+        BackHandler { viewingContactId = null }
         ContactStatementScreen(
             contact = viewingContact,
             state = state,
