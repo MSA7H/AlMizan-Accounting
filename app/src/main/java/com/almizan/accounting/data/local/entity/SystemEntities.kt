@@ -34,6 +34,26 @@ object SyncMode {
     }
 }
 
+object LabelPrintAlgorithm {
+    const val TSPL = "TSPL"
+    const val VECTOR_PDF = "VECTOR_PDF"
+
+    fun normalize(value: String?): String = when (value?.trim()?.uppercase()) {
+        VECTOR_PDF -> VECTOR_PDF
+        else -> TSPL
+    }
+
+    fun labelAr(mode: String?): String = when (normalize(mode)) {
+        VECTOR_PDF -> "PDF متجهي عالي الدقة (Vector PDF)"
+        else -> "أوامر TSPL الحرارية المباشرة (RAW)"
+    }
+
+    fun shortBadgeAr(mode: String?): String = when (normalize(mode)) {
+        VECTOR_PDF -> "PDF متجهي"
+        else -> "TSPL خام"
+    }
+}
+
 @Entity(tableName = "company_settings")
 data class CompanySettingsEntity(
     @PrimaryKey val id: Int = 1,
@@ -49,7 +69,7 @@ data class CompanySettingsEntity(
     val pinEnabled: Boolean = false,
     val darkMode: Boolean = false,
     val invoiceFooter: String = "شكراً لتعاملكم معنا - البضاعة المباعة ترد وتستبدل خلال 7 أيام",
-    // Windows 7 32-bit Print Bridge (A4 & TSPL)
+    // Windows 7 32-bit Print Bridge (A4 & Thermal Label: TSPL / Vector PDF)
     val bridgeHost: String = "",
     val bridgePort: Int = 9191,
     val bridgeToken: String = "",
@@ -59,6 +79,7 @@ data class CompanySettingsEntity(
     val labelHeightMm: Int = 30,
     val labelGapMm: Int = 2,
     val labelDensity: Int = 10,
+    val labelPrintAlgorithm: String = LabelPrintAlgorithm.TSPL,
     // Telegram / Social Channel QR displayed at top of app & A4 invoices
     val qrChannelLabel: String = "قناة التلغرام",
     val qrChannelUrl: String = "",

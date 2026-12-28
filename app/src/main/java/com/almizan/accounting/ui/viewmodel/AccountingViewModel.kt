@@ -770,15 +770,18 @@ class AccountingViewModel(private val repo: AccountingRepository) : ViewModel() 
         return AccountingCalculator.computeContactStatement(contact, s.invoices, s.vouchers)
     }
 
-    fun saveDefaultLabelSize(widthMm: Int, heightMm: Int, gapMm: Int) {
+    fun saveDefaultLabelSize(widthMm: Int, heightMm: Int, gapMm: Int, algorithm: String? = null) {
         viewModelScope.launch {
-            val updated = uiState.value.settings.copy(
+            val current = uiState.value.settings
+            val nextAlgo = algorithm?.let { LabelPrintAlgorithm.normalize(it) } ?: current.labelPrintAlgorithm
+            val updated = current.copy(
                 labelWidthMm = widthMm.coerceIn(20, 110),
                 labelHeightMm = heightMm.coerceIn(15, 100),
-                labelGapMm = gapMm.coerceIn(1, 10)
+                labelGapMm = gapMm.coerceIn(1, 10),
+                labelPrintAlgorithm = nextAlgo
             )
             repo.saveSettings(updated, actorName = currentActorName())
-            emitMessage("تم حفظ مقاس الملصق الافتراضي (${updated.labelWidthMm}×${updated.labelHeightMm} مم) ✓")
+            emitMessage("تم حفظ إعدادات الملصق (${updated.labelWidthMm}×${updated.labelHeightMm} مم • ${LabelPrintAlgorithm.shortBadgeAr(nextAlgo)}) ✓")
             triggerImmediateSync()
         }
     }

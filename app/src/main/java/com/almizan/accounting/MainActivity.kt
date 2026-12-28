@@ -5,12 +5,14 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -18,18 +20,24 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.almizan.accounting.data.local.entity.ContactType
 import com.almizan.accounting.data.local.entity.InvoiceType
+import com.almizan.accounting.data.local.entity.LabelPrintAlgorithm
+import com.almizan.accounting.data.local.entity.SyncMode
 import com.almizan.accounting.data.local.entity.UserRole
+import com.almizan.accounting.ui.components.SectionHeader
+import com.almizan.accounting.ui.components.StatusBadge
 import com.almizan.accounting.ui.screens.*
 import com.almizan.accounting.ui.theme.*
 import com.almizan.accounting.ui.viewmodel.AccountingViewModel
@@ -55,10 +63,10 @@ class MainActivity : ComponentActivity() {
 
 private enum class MainTab(val label: String, val icon: ImageVector) {
     DASHBOARD("الرئيسية", Icons.Default.Dashboard),
-    INVOICES("المبيعات", Icons.AutoMirrored.Filled.ReceiptLong),
-    INVENTORY("المخزون", Icons.Default.Inventory),
-    ACCOUNTING("الحسابات", Icons.Default.AccountBalance),
-    MORE("المزيد", Icons.Default.MoreHoriz)
+    INVOICES("الفواتير", Icons.AutoMirrored.Filled.ReceiptLong),
+    INVENTORY("المخزون", Icons.Default.Inventory2),
+    ACCOUNTING("المحاسبة", Icons.Default.AccountBalanceWallet),
+    MORE("الإدارة", Icons.Default.GridView)
 }
 
 private enum class SubScreen {
@@ -75,7 +83,9 @@ private fun AlMizanRoot(
 
     if (!state.isReady) {
         Box(
-            modifier = Modifier.fillMaxSize().background(EmeraldDeep),
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Brush.verticalGradient(listOf(EmeraldDeep, EmeraldPrimary))),
             contentAlignment = Alignment.Center
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -102,6 +112,8 @@ private fun AlMizanRoot(
     var subScreen by remember { mutableStateOf(SubScreen.NONE) }
     var contactsInitialTab by remember { mutableStateOf(0) }
     var pendingInvoiceCreateType by remember { mutableStateOf<String?>(null) }
+    var pendingOpenInvoiceId by remember { mutableStateOf<Long?>(null) }
+    var settingsInitialCategory by remember { mutableStateOf(0) }
     var accountingInitialTab by remember { mutableStateOf(0) }
     var lastBackPressMs by remember { mutableStateOf(0L) }
 
@@ -114,6 +126,11 @@ private fun AlMizanRoot(
         subScreen = SubScreen.NONE
     }
 
+    fun openSettingsAt(categoryIdx: Int = 0) {
+        settingsInitialCategory = categoryIdx
+        subScreen = SubScreen.SETTINGS
+    }
+
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(Unit) {
         viewModel.messages.collect { msg ->
@@ -121,7 +138,6 @@ private fun AlMizanRoot(
         }
     }
 
-    // Step-by-step Hardware / Gesture Back Navigation (Never abruptly exits app!)
     BackHandler(enabled = true) {
         when {
             subScreen != SubScreen.NONE -> {
@@ -152,14 +168,55 @@ private fun AlMizanRoot(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
             if (subScreen == SubScreen.NONE) {
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                    MainTab.entries.forEach { tab ->
-                        NavigationBarItem(
-                            selected = currentTab == tab,
-                            onClick = { navigateToTab(tab) },
-                            icon = { Icon(tab.icon, contentDescription = tab.label) },
-                            label = { Text(tab.label, style = MaterialTheme.typography.labelSmall) }
-                        )
+                Column {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 1.dp)
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 0.dp
+                    ) {
+                        MainTab.entries.forEach { tab ->
+                            val badgeCount = when (tab) {
+                                MainTab.INVENTORY -> state.dashboard.lowStockCount.takeIf { it > 0 }
+                                MainTab.MORE -> state.dashboard.overdueInstallmentsCount.takeIf { it > 0 }
+                                else -> null
+                            }
+                            NavigationBarItem(
+                                selected = currentTab == tab,
+                                onClick = { navigateToTab(tab) },
+                                icon = {
+                                    if (badgeCount != null) {
+                                        BadgedBox(
+                                            badge = {
+                                                Badge(
+                                                    containerColor = if (tab == MainTab.MORE) LossRed else GoldAccent,
+                                                    contentColor = Color.White
+                                                ) {
+                                                    Text(badgeCount.toString())
+                                                }
+                                            }
+                                        ) {
+                                            Icon(tab.icon, contentDescription = tab.label)
+                                        }
+                                    } else {
+                                        Icon(tab.icon, contentDescription = tab.label)
+                                    }
+                                },
+                                label = {
+                                    Text(
+                                        tab.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (currentTab == tab) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            )
+                        }
                     }
                 }
             }
@@ -186,6 +243,7 @@ private fun AlMizanRoot(
                 SubScreen.SETTINGS -> SettingsScreen(
                     state = state,
                     viewModel = viewModel,
+                    initialCategory = settingsInitialCategory,
                     onBack = { subScreen = SubScreen.NONE }
                 )
                 SubScreen.NONE -> when (currentTab) {
@@ -197,6 +255,13 @@ private fun AlMizanRoot(
                         },
                         onCreatePurchaseInvoice = {
                             pendingInvoiceCreateType = InvoiceType.PURCHASE
+                            navigateToTab(MainTab.INVOICES)
+                        },
+                        onOpenInvoicesList = {
+                            navigateToTab(MainTab.INVOICES)
+                        },
+                        onOpenInvoiceDetail = { invoiceId ->
+                            pendingOpenInvoiceId = invoiceId
                             navigateToTab(MainTab.INVOICES)
                         },
                         onOpenVouchers = {
@@ -224,7 +289,8 @@ private fun AlMizanRoot(
                             contactsInitialTab = 1
                             subScreen = SubScreen.CONTACTS
                         },
-                        onOpenSettings = { subScreen = SubScreen.SETTINGS },
+                        onOpenSettings = { openSettingsAt(0) },
+                        onOpenSyncSettings = { openSettingsAt(2) },
                         onLoadDemoData = { viewModel.loadDemoData() },
                         onLockApp = { viewModel.lockApp() },
                         onSyncNow = { viewModel.syncNow(silent = false) }
@@ -233,7 +299,9 @@ private fun AlMizanRoot(
                         state = state,
                         viewModel = viewModel,
                         initialCreateType = pendingInvoiceCreateType,
-                        onConsumedInitialCreate = { pendingInvoiceCreateType = null }
+                        onConsumedInitialCreate = { pendingInvoiceCreateType = null },
+                        initialSelectedInvoiceId = pendingOpenInvoiceId,
+                        onConsumedInitialInvoice = { pendingOpenInvoiceId = null }
                     )
                     MainTab.INVENTORY -> InventoryScreen(
                         state = state,
@@ -254,6 +322,10 @@ private fun AlMizanRoot(
                             contactsInitialTab = 0
                             subScreen = SubScreen.CONTACTS
                         },
+                        onOpenSuppliers = {
+                            contactsInitialTab = 2
+                            subScreen = SubScreen.CONTACTS
+                        },
                         onOpenInstallments = { subScreen = SubScreen.INSTALLMENTS },
                         onOpenReports = {
                             if (UserRole.canAccessReports(state.activeUser?.role ?: UserRole.ADMIN)) {
@@ -262,11 +334,12 @@ private fun AlMizanRoot(
                                 viewModel.emitMessage("هذه الشاشة متاحة للمدير والمحاسب فقط")
                             }
                         },
-                        onOpenSettings = { subScreen = SubScreen.SETTINGS },
+                        onOpenSettingsCategory = { idx -> openSettingsAt(idx) },
                         onOpenChartOfAccounts = {
                             accountingInitialTab = 2
                             navigateToTab(MainTab.ACCOUNTING)
                         },
+                        onSyncNow = { viewModel.syncNow(silent = false) },
                         onLockApp = { viewModel.lockApp() }
                     )
                 }
@@ -281,19 +354,24 @@ private fun MoreHubScreen(
     state: AppUiState,
     onOpenImporters: () -> Unit,
     onOpenContacts: () -> Unit,
+    onOpenSuppliers: () -> Unit,
     onOpenInstallments: () -> Unit,
     onOpenReports: () -> Unit,
-    onOpenSettings: () -> Unit,
+    onOpenSettingsCategory: (Int) -> Unit,
     onOpenChartOfAccounts: () -> Unit,
+    onSyncNow: () -> Unit,
     onLockApp: () -> Unit
 ) {
     val role = state.activeUser?.role ?: UserRole.ADMIN
+    val customersCount = state.contacts.count { it.type == ContactType.CUSTOMER }
     val importersCount = state.contacts.count { it.type == ContactType.IMPORTER }
+    val suppliersCount = state.contacts.count { it.type == ContactType.SUPPLIER }
+    val s = state.settings
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("الإدارة والتقارير والإعدادات", fontWeight = FontWeight.Bold) },
+                title = { Text("مركز الإدارة والتقارير والنظام", fontWeight = FontWeight.Bold) },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = EmeraldDeep,
                     titleContentColor = Color.White
@@ -309,83 +387,247 @@ private fun MoreHubScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Active Admin & System Quick Status Card
             item {
-                MoreMenuTile(
-                    icon = Icons.Default.LocalShipping,
-                    title = "المستوردين (مصادر البضاعة)",
-                    subtitle = "$importersCount مستورد مسجل • عرض أسعار الاستيراد والبضائع وكشف الحساب",
-                    color = Color(0xFF0284C7),
-                    onClick = onOpenImporters
-                )
-            }
-            item {
-                MoreMenuTile(
-                    icon = Icons.Default.People,
-                    title = "العملاء والموردين",
-                    subtitle = "${state.contacts.size} جهة مسجلة • كشوفات حساب PDF و CSV وطباعة A4",
-                    color = InfoBlue,
-                    onClick = onOpenContacts
-                )
-            }
-            item {
-                MoreMenuTile(
-                    icon = Icons.Default.Schedule,
-                    title = "الأقساط والديون المستحقة",
-                    subtitle = "${state.dashboard.overdueInstallmentsCount} متأخر • متابعة وجدولة وتحصيل الأقساط",
-                    color = LossRed,
-                    onClick = onOpenInstallments
-                )
-            }
-            if (UserRole.canAccessReports(role)) {
-                item {
-                    MoreMenuTile(
-                        icon = Icons.Default.Assessment,
-                        title = "التقارير والقوائم المالية",
-                        subtitle = "قائمة الدخل، الميزانية العمومية، ميزان المراجعة، وتحليل المبيعات",
-                        color = ProfitGreen,
-                        onClick = onOpenReports
-                    )
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(15.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(EmeraldPrimary.copy(alpha = 0.13f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Default.Badge, contentDescription = null, tint = EmeraldPrimary)
+                                }
+                                Column {
+                                    Text(
+                                        text = state.activeUser?.fullName ?: "المدير العام",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "${UserRole.labelAr(role)} • جهاز #${state.syncStatus.deviceId}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            StatusBadge(
+                                text = "ملصق: ${LabelPrintAlgorithm.shortBadgeAr(s.labelPrintAlgorithm)}",
+                                color = EmeraldPrimary
+                            )
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (s.syncEnabled) "المزامنة: ${SyncMode.labelAr(s.syncMode)}" else "المزامنة السحابية غير مفعّلة",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (s.syncEnabled) ProfitGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (s.syncEnabled) {
+                                TextButton(
+                                    onClick = onSyncNow,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                ) {
+                                    Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("مزامنة الآن", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+                    }
                 }
             }
-            if (UserRole.canAccessAccounting(role)) {
-                item {
-                    MoreMenuTile(
-                        icon = Icons.Default.AccountTree,
-                        title = "شجرة الحسابات ودفتر الأستاذ",
-                        subtitle = "${state.accounts.size} حساب محاسبي • عرض حركات وأرصدة كل حساب",
-                        color = EmeraldPrimary,
-                        onClick = onOpenChartOfAccounts
-                    )
-                }
-            }
+
+            // Category 1: Commercial Contacts & Debts
             item {
-                MoreMenuTile(
-                    icon = Icons.Default.Settings,
-                    title = "الإعدادات، الأدمنية، والمزامنة السحابية",
-                    subtitle = "مزامنة 3+ أجهزة، إضافة أدمنية، ربط QR، جسر ويندوز 7، وبيانات الشركة",
-                    color = GoldAccent,
-                    onClick = onOpenSettings
-                )
-            }
-            if (state.settings.pinEnabled) {
-                item {
-                    MoreMenuTile(
-                        icon = Icons.Default.Lock,
-                        title = "قفل التطبيق الآن",
-                        subtitle = "إقفال الجلسة والعودة لشاشة رمز PIN",
-                        color = Color(0xFF475569),
-                        onClick = onLockApp
-                    )
-                }
+                SectionHeader(title = "العلاقات التجارية والذمم")
             }
             item {
                 Card(
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth().padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("نظام الميزان للمحاسبة المتكامل v1.5.2", fontWeight = FontWeight.Bold, color = EmeraldPrimary)
-                        Text("تعدد الأدمنية • مزامنة فورية • محرك طباعة ويندوز 7 GDI المطور • واتساب بزنس • 600 DPI", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Column {
+                        GroupedHubRow(
+                            icon = Icons.Default.People,
+                            title = "العملاء وكشوفات الحساب",
+                            subtitle = "$customersCount عميل • واتساب بزنس وكشف حساب PDF و CSV",
+                            color = InfoBlue,
+                            onClick = onOpenContacts
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        GroupedHubRow(
+                            icon = Icons.Default.LocalShipping,
+                            title = "المستوردين (مصادر البضاعة)",
+                            subtitle = "$importersCount مستورد • أسعار الاستيراد بالدولار والعملة المحلية",
+                            color = Color(0xFF0284C7),
+                            onClick = onOpenImporters
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        GroupedHubRow(
+                            icon = Icons.Default.Storefront,
+                            title = "الموردين المحليين",
+                            subtitle = "$suppliersCount مورد • فواتير الشراء والذمم الدائنة",
+                            color = EmeraldPrimary,
+                            onClick = onOpenSuppliers
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        GroupedHubRow(
+                            icon = Icons.Default.Schedule,
+                            title = "الأقساط والديون المستحقة",
+                            subtitle = "${state.dashboard.overdueInstallmentsCount} قسط متأخر • متابعة وجدولة وتحصيل الأقساط",
+                            color = LossRed,
+                            badgeText = state.dashboard.overdueInstallmentsCount.takeIf { it > 0 }?.let { "$it متأخر" },
+                            onClick = onOpenInstallments
+                        )
+                    }
+                }
+            }
+
+            // Category 2: Financial Reports & Accounting
+            if (UserRole.canAccessReports(role) || UserRole.canAccessAccounting(role)) {
+                item {
+                    SectionHeader(title = "التقارير والمحاسبة المالية")
+                }
+                item {
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Column {
+                            if (UserRole.canAccessReports(role)) {
+                                GroupedHubRow(
+                                    icon = Icons.Default.Assessment,
+                                    title = "التقارير والقوائم المالية",
+                                    subtitle = "قائمة الدخل، الميزانية العمومية، ميزان المراجعة، وتحليل المبيعات",
+                                    color = ProfitGreen,
+                                    onClick = onOpenReports
+                                )
+                            }
+                            if (UserRole.canAccessReports(role) && UserRole.canAccessAccounting(role)) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            }
+                            if (UserRole.canAccessAccounting(role)) {
+                                GroupedHubRow(
+                                    icon = Icons.Default.AccountTree,
+                                    title = "شجرة الحسابات ودفتر الأستاذ",
+                                    subtitle = "${state.accounts.size} حساب محاسبي • حركات وأرصدة تفصيلية",
+                                    color = VioletAccent,
+                                    onClick = onOpenChartOfAccounts
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Category 3: Categorized System Settings Shortcut Grid
+            item {
+                SectionHeader(title = "الإعدادات المصنّفة والطباعة والنظام")
+            }
+            item {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column {
+                        GroupedHubRow(
+                            icon = Icons.Default.Business,
+                            title = "بيانات الشركة والعملات ورموز QR",
+                            subtitle = "اسم الشركة، سعر الصرف (${s.baseCurrency}/${s.secondaryCurrency})، ورمزا QR للفاتورة",
+                            color = EmeraldPrimary,
+                            onClick = { onOpenSettingsCategory(0) }
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        GroupedHubRow(
+                            icon = Icons.Default.Print,
+                            title = "جسر الطباعة وخوارزمية الملصقات (TSPL / PDF متجهي)",
+                            subtitle = "ربط جسر ويندوز 7، خوارزمية الملصق (${LabelPrintAlgorithm.shortBadgeAr(s.labelPrintAlgorithm)})، وتخصيص A4",
+                            color = GoldAccent,
+                            onClick = { onOpenSettingsCategory(1) }
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        GroupedHubRow(
+                            icon = Icons.Default.CloudSync,
+                            title = "المزامنة السحابية وربط الأجهزة بـ QR",
+                            subtitle = "Supabase / جسر ويندوز 7 • مشاركة البرنامج بين 3+ أجهزة أدمنية",
+                            color = InfoBlue,
+                            onClick = { onOpenSettingsCategory(2) }
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        GroupedHubRow(
+                            icon = Icons.Default.ManageAccounts,
+                            title = "الأدمنية والصلاحيات والأمان والوضع الليلي",
+                            subtitle = "${state.users.size} مستخدم • قفل PIN • المظهر الفاتح والداكن",
+                            color = VioletAccent,
+                            onClick = { onOpenSettingsCategory(3) }
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        GroupedHubRow(
+                            icon = Icons.Default.Backup,
+                            title = "النسخ الاحتياطي وفحص سلامة البيانات",
+                            subtitle = "تصدير واستعادة JSON وفحص توازن القيد المزدوج",
+                            color = ProfitGreen,
+                            onClick = { onOpenSettingsCategory(4) }
+                        )
+                        if (s.pinEnabled) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            GroupedHubRow(
+                                icon = Icons.Default.Lock,
+                                title = "قفل التطبيق الآن",
+                                subtitle = "إقفال الجلسة الحالية والعودة لشاشة رمز PIN",
+                                color = Color(0xFF475569),
+                                onClick = onLockApp
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text("نظام الميزان للمحاسبة المتكامل v1.6.0", fontWeight = FontWeight.Bold, color = EmeraldPrimary)
+                        Text(
+                            "واجهة احترافية مصنّفة • ملصقات TSPL و PDF متجهي • مزامنة سحابية • واتساب بزنس • 600 DPI",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
@@ -394,42 +636,61 @@ private fun MoreHubScreen(
 }
 
 @Composable
-private fun MoreMenuTile(
+private fun GroupedHubRow(
     icon: ImageVector,
     title: String,
     subtitle: String,
     color: Color,
+    badgeText: String? = null,
     onClick: () -> Unit
 ) {
-    Card(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 15.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(13.dp)
     ) {
-        Row(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                .size(42.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(color.copy(alpha = 0.12f)),
+            contentAlignment = Alignment.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .size(46.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(color.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(24.dp))
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(2.dp))
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+            Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(22.dp))
         }
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!badgeText.isNullOrBlank()) {
+                    StatusBadge(badgeText, color)
+                }
+            }
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp)
+        )
     }
 }

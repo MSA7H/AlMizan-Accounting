@@ -61,4 +61,15 @@ bool resetPrinterQueue(
     std::string& outMessage
 );
 
+bool printVectorLabelPages(
+    const std::string& printerNameUtf8,
+    const std::string& docTitleUtf8,
+    const std::vector<std::vector<uint8_t>>& pngPages,
+    int widthMm,
+    int heightMm,
+    int copies,
+    int requestedDpi,
+    std::string& outError
+);
+
 } // namespace almizan

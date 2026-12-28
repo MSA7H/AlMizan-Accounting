@@ -1,5 +1,6 @@
 package com.almizan.accounting.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -8,6 +9,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.automirrored.filled.TrendingDown
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
@@ -27,17 +29,21 @@ import com.almizan.accounting.data.local.entity.ContactType
 import com.almizan.accounting.data.local.entity.InvoiceStatus
 import com.almizan.accounting.data.local.entity.InvoiceType
 import com.almizan.accounting.data.local.entity.UserRole
+import com.almizan.accounting.data.local.entity.VoucherType
 import com.almizan.accounting.domain.AccountingCalculator
 import com.almizan.accounting.ui.components.*
 import com.almizan.accounting.ui.theme.*
 import com.almizan.accounting.ui.viewmodel.AppUiState
 import com.almizan.accounting.util.Formatters
+import java.util.Calendar
 
 @Composable
 fun DashboardScreen(
     state: AppUiState,
     onCreateSaleInvoice: () -> Unit,
     onCreatePurchaseInvoice: () -> Unit,
+    onOpenInvoicesList: () -> Unit = {},
+    onOpenInvoiceDetail: (Long) -> Unit = {},
     onOpenVouchers: () -> Unit,
     onOpenJournal: () -> Unit,
     onOpenInventory: () -> Unit,
@@ -46,6 +52,7 @@ fun DashboardScreen(
     onOpenContacts: () -> Unit,
     onOpenImporters: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenSyncSettings: () -> Unit = onOpenSettings,
     onLoadDemoData: () -> Unit,
     onLockApp: () -> Unit,
     onSyncNow: () -> Unit = {}
@@ -55,6 +62,7 @@ fun DashboardScreen(
     val secCur = state.settings.secondaryCurrency
     val rate = state.settings.exchangeRate
     var showInSecondary by remember { mutableStateOf(false) }
+    var activeChartTab by remember { mutableStateOf(0) } // 0 = Monthly Revenue/Expense, 1 = Expense Breakdown
 
     fun displayMoney(baseAmount: Double): String {
         return if (showInSecondary) {
@@ -65,19 +73,39 @@ fun DashboardScreen(
         }
     }
 
+    // Live Today's Pulse (مبيعات وتحصيلات وفواتير اليوم)
+    val todayStats = remember(state.invoices, state.vouchers) {
+        val startOfDay = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val todaySales = state.invoices.filter {
+            it.type == InvoiceType.SALE && it.status != InvoiceStatus.VOID && it.dateMillis >= startOfDay
+        }
+        val salesSumBase = todaySales.sumOf { it.totalBaseAmount }
+        val cashFromSalesBase = todaySales.sumOf { it.paidBaseAmount }
+        val receiptsBase = state.vouchers
+            .filter { it.type == VoucherType.RECEIPT && it.dateMillis >= startOfDay }
+            .sumOf { it.baseAmount }
+        Triple(salesSumBase, cashFromSalesBase + receiptsBase, todaySales.size)
+    }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
         contentPadding = PaddingValues(bottom = 28.dp)
     ) {
-        // Upgraded Executive Hero Header with Top Scannable Telegram Channel QR
+        // 1. Executive Hero Header
         item {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(
-                        Brush.verticalGradient(listOf(EmeraldDeep, EmeraldPrimary, Color(0xFF0A3D39))),
+                        Brush.verticalGradient(listOf(EmeraldDeep, EmeraldPrimary, Color(0xFF073632))),
                         shape = RoundedCornerShape(bottomStart = 28.dp, bottomEnd = 28.dp)
                     )
                     .padding(horizontal = 16.dp, vertical = 16.dp)
@@ -115,7 +143,7 @@ fun DashboardScreen(
                                     modifier = Modifier.clickable { showInSecondary = !showInSecondary }
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
@@ -129,7 +157,6 @@ fun DashboardScreen(
                                     }
                                 }
 
-                                // Live Multi-Admin Sync Pill
                                 val syncSt = state.syncStatus
                                 if (state.settings.syncEnabled) {
                                     val pillBg = when {
@@ -149,7 +176,7 @@ fun DashboardScreen(
                                         modifier = Modifier.clickable { onSyncNow() }
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
@@ -172,10 +199,10 @@ fun DashboardScreen(
                                     Surface(
                                         shape = RoundedCornerShape(20.dp),
                                         color = Color.White.copy(alpha = 0.14f),
-                                        modifier = Modifier.clickable(onClick = onOpenSettings)
+                                        modifier = Modifier.clickable(onClick = onOpenSyncSettings)
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
@@ -185,16 +212,28 @@ fun DashboardScreen(
                                     }
                                 }
 
+                                Surface(
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = Color.White.copy(alpha = 0.15f),
+                                    modifier = Modifier.clickable(onClick = onOpenSettings)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Default.Settings, contentDescription = "الإعدادات", tint = Color.White, modifier = Modifier.size(14.dp))
+                                    }
+                                }
+
                                 if (state.settings.pinEnabled) {
                                     Surface(
                                         shape = RoundedCornerShape(20.dp),
-                                        color = Color.White.copy(alpha = 0.16f),
+                                        color = Color.White.copy(alpha = 0.15f),
                                         modifier = Modifier.clickable(onClick = onLockApp)
                                     ) {
                                         Row(
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Icon(Icons.Default.Lock, contentDescription = "قفل", tint = Color.White, modifier = Modifier.size(14.dp))
                                         }
@@ -203,7 +242,6 @@ fun DashboardScreen(
                             }
                         }
 
-                        // Top-Left Telegram Channel QR Code Tile (tap to expand or configure)
                         TopChannelQrBadge(
                             settings = state.settings,
                             onConfigureClick = onOpenSettings
@@ -212,10 +250,11 @@ fun DashboardScreen(
 
                     Spacer(Modifier.height(14.dp))
 
-                    // Total Cash & Bank Hero Balance Card
+                    // Total Liquidity Glass Card
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = Color.White.copy(alpha = 0.13f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(15.dp)) {
@@ -225,7 +264,7 @@ fun DashboardScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "إجمالي السيولة (الصناديق والبنك)",
+                                    text = "إجمالي السيولة المتاحة (الصناديق والبنك)",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Color(0xFFCCFBF1)
                                 )
@@ -233,7 +272,7 @@ fun DashboardScreen(
                                     text = "1 $secCur = ${Formatters.formatNumber(rate)} $baseCur",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color(0xFFFDE68A),
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.Bold
                                 )
                             }
                             Spacer(Modifier.height(4.dp))
@@ -249,13 +288,84 @@ fun DashboardScreen(
                                 Formatters.formatMoney(dash.cashAndBankBalance, baseCur)
                             }
                             Text(
-                                text = "المعادل: $altVal",
+                                text = "المعادل بالعملة الأخرى: $altVal",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color.White.copy(alpha = 0.85f)
                             )
                         }
                     }
                 }
+            }
+        }
+
+        // 2. High-Speed Primary POS & Daily Operations Dock
+        item {
+            Column(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PrimaryOperationHeroTile(
+                        title = "فاتورة بيع جديدة",
+                        subtitle = "بحث فوري + مسح باركود",
+                        icon = Icons.Default.AddShoppingCart,
+                        containerColor = EmeraldDeep,
+                        contentColor = Color.White,
+                        modifier = Modifier.weight(1.15f),
+                        onClick = onCreateSaleInvoice
+                    )
+                    PrimaryOperationHeroTile(
+                        title = "سند قبض / صرف",
+                        subtitle = "تحصيل وتسديد ذمم",
+                        icon = Icons.Default.Payments,
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        accentIconColor = GoldAccent,
+                        bordered = true,
+                        modifier = Modifier.weight(1f),
+                        onClick = onOpenVouchers
+                    )
+                }
+
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        QuickChipAction("فاتورة شراء", Icons.Default.ShoppingCart, InfoBlue, onCreatePurchaseInvoice)
+                    }
+                    item {
+                        QuickChipAction("المستوردين", Icons.Default.LocalShipping, Color(0xFF0284C7), onOpenImporters)
+                    }
+                    item {
+                        QuickChipAction("العملاء", Icons.Default.People, EmeraldPrimary, onOpenContacts)
+                    }
+                    item {
+                        QuickChipAction("المخزون", Icons.Default.Inventory2, GoldAccent, onOpenInventory)
+                    }
+                    if (UserRole.canAccessAccounting(state.activeUser?.role ?: UserRole.ADMIN)) {
+                        item {
+                            QuickChipAction("قيد يومي", Icons.Default.Book, VioletAccent, onOpenJournal)
+                        }
+                    }
+                    if (UserRole.canAccessReports(state.activeUser?.role ?: UserRole.ADMIN)) {
+                        item {
+                            QuickChipAction("التقارير المالية", Icons.Default.Assessment, ProfitGreen, onOpenReports)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Today's Pulse Strip (نبض عمليات اليوم)
+        item {
+            Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                SectionHeader(title = "نبض عمليات اليوم")
+                Spacer(Modifier.height(4.dp))
+                MetricSummaryStrip(
+                    cells = listOf(
+                        SummaryMetricCell("مبيعات اليوم", displayMoney(todayStats.first), ProfitGreen),
+                        SummaryMetricCell("مقبوضات اليوم", displayMoney(todayStats.second), EmeraldPrimary),
+                        SummaryMetricCell("فواتير اليوم", "${todayStats.third} فاتورة", InfoBlue)
+                    )
+                )
             }
         }
 
@@ -266,14 +376,15 @@ fun DashboardScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 12.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = GoldSoft)
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = GoldSoft),
+                    border = BorderStroke(1.dp, GoldAccent.copy(alpha = 0.35f))
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = GoldAccent)
                             Text(
-                                text = "مرحباً بك في نظام الميزان المحاسبي!",
+                                text = "مرحباً بك في نظام الميزان المحاسبي v1.6",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = Color(0xFF78350F)
@@ -281,13 +392,14 @@ fun DashboardScreen(
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "شجرة الحسابات جاهزة فوراً. يمكنك إدخال بضاعتك ومستورديك مباشرة أو تحميل بيانات تجريبية متكاملة لاستكشاف النظام.",
+                            text = "شجرة الحسابات جاهزة للعمل فوراً. يمكنك إدخال منتجاتك ومستورديك أو تحميل بيانات تجريبية متكاملة لاستكشاف كافة الميزات.",
                             style = MaterialTheme.typography.bodySmall,
                             color = Color(0xFF92400E)
                         )
                         Spacer(Modifier.height(12.dp))
                         Button(
                             onClick = onLoadDemoData,
+                            shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = GoldAccent)
                         ) {
                             Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -299,7 +411,7 @@ fun DashboardScreen(
             }
         }
 
-        // Smart Alerts Banner (Low Stock & Overdue Installments)
+        // 4. Smart Actionable Alerts Banner
         if (dash.lowStockCount > 0 || dash.overdueInstallmentsCount > 0) {
             item {
                 Column(
@@ -309,8 +421,8 @@ fun DashboardScreen(
                     if (dash.overdueInstallmentsCount > 0) {
                         AlertBannerRow(
                             icon = Icons.Default.Schedule,
-                            title = "تنبيه أقساط متأخرة (${dash.overdueInstallmentsCount})",
-                            subtitle = "إجمالي متأخر: ${displayMoney(dash.overdueAmount)} — اضغط للمتابعة",
+                            title = "تنبيه أقساط مستحقة متأخرة (${dash.overdueInstallmentsCount})",
+                            subtitle = "إجمالي المتأخر: ${displayMoney(dash.overdueAmount)} — اضغط للمتابعة والتحصيل",
                             color = LossRed,
                             bgColor = LossRedBg,
                             onClick = onOpenInstallments
@@ -320,7 +432,7 @@ fun DashboardScreen(
                         AlertBannerRow(
                             icon = Icons.Default.Warning,
                             title = "تنبيه انخفاض المخزون (${dash.lowStockCount} أصناف)",
-                            subtitle = "أصناف وصلت للحد الأدنى — اضغط لمراجعة المخزون",
+                            subtitle = "أصناف وصلت للحد الأدنى — اضغط لمراجعة المخزون والطلب",
                             color = GoldAccent,
                             bgColor = GoldSoft,
                             onClick = onOpenInventory
@@ -330,77 +442,18 @@ fun DashboardScreen(
             }
         }
 
-        // Quick Actions Strip (including POS Barcode Sale & Importers)
-        item {
-            Column(modifier = Modifier.padding(top = 12.dp)) {
-                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                    SectionHeader(title = "إجراءات سريعة")
-                }
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    item {
-                        QuickActionButton(
-                            title = "بيع بالباركود",
-                            icon = Icons.Default.QrCodeScanner,
-                            color = ProfitGreen,
-                            onClick = onCreateSaleInvoice
-                        )
-                    }
-                    item {
-                        QuickActionButton(
-                            title = "المستوردين",
-                            icon = Icons.Default.LocalShipping,
-                            color = Color(0xFF0284C7),
-                            onClick = onOpenImporters
-                        )
-                    }
-                    item {
-                        QuickActionButton(
-                            title = "فاتورة شراء",
-                            icon = Icons.Default.ShoppingCart,
-                            color = InfoBlue,
-                            onClick = onCreatePurchaseInvoice
-                        )
-                    }
-                    item {
-                        QuickActionButton(
-                            title = "سند قبض/صرف",
-                            icon = Icons.Default.Payment,
-                            color = EmeraldPrimary,
-                            onClick = onOpenVouchers
-                        )
-                    }
-                    if (UserRole.canAccessAccounting(state.activeUser?.role ?: UserRole.ADMIN)) {
-                        item {
-                            QuickActionButton(
-                                title = "قيد يومي",
-                                icon = Icons.Default.Book,
-                                color = Color(0xFF7C3AED),
-                                onClick = onOpenJournal
-                            )
-                        }
-                    }
-                    if (UserRole.canAccessReports(state.activeUser?.role ?: UserRole.ADMIN)) {
-                        item {
-                            QuickActionButton(
-                                title = "التقارير المالية",
-                                icon = Icons.Default.Assessment,
-                                color = GoldAccent,
-                                onClick = onOpenReports
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Executive KPIs Grid (2x3)
+        // 5. Financial KPIs Grid (2x3)
         item {
             val importersCount = state.contacts.count { it.type == ContactType.IMPORTER }
-            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SectionHeader(title = "المؤشرات المالية")
+            Column(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                SectionHeader(
+                    title = "المؤشرات المالية التراكمية",
+                    actionLabel = if (UserRole.canAccessReports(state.activeUser?.role ?: UserRole.ADMIN)) "التقارير" else null,
+                    onAction = if (UserRole.canAccessReports(state.activeUser?.role ?: UserRole.ADMIN)) onOpenReports else null
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     KpiCard(
                         title = "صافي الربح",
@@ -414,10 +467,11 @@ fun DashboardScreen(
                     KpiCard(
                         title = "إجمالي المبيعات",
                         value = displayMoney(dash.totalSales),
-                        subtitle = "${state.invoices.count { it.type == InvoiceType.SALE && it.status != InvoiceStatus.VOID }} فاتورة",
+                        subtitle = "${state.invoices.count { it.type == InvoiceType.SALE && it.status != InvoiceStatus.VOID }} فاتورة بيع",
                         icon = Icons.AutoMirrored.Filled.ReceiptLong,
                         accentColor = EmeraldPrimary,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f),
+                        onClick = onOpenInvoicesList
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -442,10 +496,10 @@ fun DashboardScreen(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     KpiCard(
-                        title = "قيمة المخزون",
+                        title = "قيمة المخزون (التكلفة)",
                         value = displayMoney(dash.inventoryValue),
-                        subtitle = "${state.products.size} منتج",
-                        icon = Icons.Default.Inventory,
+                        subtitle = "${state.products.size} صنف بالمخزن",
+                        icon = Icons.Default.Inventory2,
                         accentColor = GoldAccent,
                         modifier = Modifier.weight(1f),
                         onClick = onOpenInventory
@@ -455,7 +509,7 @@ fun DashboardScreen(
                         value = displayMoney(dash.totalExpenses),
                         subtitle = if (state.trialBalance.isBalanced) "الميزان متوازن ✓" else "راجع الميزان",
                         icon = Icons.Default.AccountBalanceWallet,
-                        accentColor = Color(0xFF7C3AED),
+                        accentColor = VioletAccent,
                         modifier = Modifier.weight(1f),
                         onClick = onOpenReports
                     )
@@ -463,56 +517,67 @@ fun DashboardScreen(
             }
         }
 
-        // Revenue vs Expenses Monthly Chart
+        // 6. Unified Tabbed Financial Analytics Card (Clean & Space-Efficient!)
         item {
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(16.dp),
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                shape = RoundedCornerShape(18.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Text("الإيرادات مقابل المصاريف (آخر 6 أشهر)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(10.dp))
-                    RevenueExpenseBarChart(points = dash.monthlySeries, currency = baseCur)
-                }
-            }
-        }
-
-        // Expense Breakdown Donut Chart
-        item {
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text("توزيع المصاريف التشغيلية", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("التحليل البياني المالي", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(
+                                selected = activeChartTab == 0,
+                                onClick = { activeChartTab = 0 },
+                                label = { Text("6 أشهر") }
+                            )
+                            FilterChip(
+                                selected = activeChartTab == 1,
+                                onClick = { activeChartTab = 1 },
+                                label = { Text("المصاريف") }
+                            )
+                        }
+                    }
                     Spacer(Modifier.height(12.dp))
-                    ExpenseDonutChart(slices = dash.expenseBreakdown, currency = baseCur)
+                    if (activeChartTab == 0) {
+                        RevenueExpenseBarChart(points = dash.monthlySeries, currency = baseCur)
+                    } else {
+                        ExpenseDonutChart(slices = dash.expenseBreakdown, currency = baseCur)
+                    }
                 }
             }
         }
 
-        // Recent Invoices Preview
+        // 7. Clickable Recent Invoices Preview
         if (state.invoices.isNotEmpty()) {
             item {
-                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                    SectionHeader(title = "آخر الفواتير")
+                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    SectionHeader(
+                        title = "آخر الفواتير المسجلة",
+                        actionLabel = "عرض الكل (${state.invoices.size})",
+                        onAction = onOpenInvoicesList
+                    )
                 }
             }
-            items(state.invoices.take(4)) { inv ->
+            items(state.invoices.take(5), key = { it.id }) { inv ->
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(15.dp))
+                        .clickable { onOpenInvoiceDetail(inv.id) },
+                    shape = RoundedCornerShape(15.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
                     Row(
                         modifier = Modifier
@@ -522,13 +587,23 @@ fun DashboardScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("${inv.invoiceNumber} • ${inv.contactName}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "${InvoiceType.labelAr(inv.type)} • ${Formatters.formatDate(inv.dateMillis)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                "${inv.invoiceNumber} • ${inv.contactName}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                "${InvoiceType.labelAr(inv.type)} • البائع: ${inv.createdBy.ifBlank { "المدير" }} • ${Formatters.formatDate(inv.dateMillis)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
+                        Spacer(Modifier.width(8.dp))
                         Column(horizontalAlignment = Alignment.End) {
                             Text(
                                 Formatters.formatMoney(inv.totalAmount, inv.currency),
@@ -536,6 +611,7 @@ fun DashboardScreen(
                                 fontWeight = FontWeight.Bold,
                                 color = if (inv.type == InvoiceType.SALE) ProfitGreen else InfoBlue
                             )
+                            Spacer(Modifier.height(2.dp))
                             StatusBadge(
                                 text = InvoiceStatus.labelAr(inv.status),
                                 color = when (inv.status) {
@@ -546,6 +622,13 @@ fun DashboardScreen(
                                 }
                             )
                         }
+                        Spacer(Modifier.width(4.dp))
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
             }
@@ -554,41 +637,97 @@ fun DashboardScreen(
 }
 
 @Composable
-private fun QuickActionButton(
+private fun PrimaryOperationHeroTile(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    containerColor: Color,
+    contentColor: Color,
+    accentIconColor: Color = Color(0xFFFDE68A),
+    bordered: Boolean = false,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = containerColor,
+        border = if (bordered) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
+        modifier = modifier
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        if (bordered) accentIconColor.copy(alpha = 0.14f)
+                        else Color.White.copy(alpha = 0.16f)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = null, tint = accentIconColor, modifier = Modifier.size(21.dp))
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = contentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (bordered) MaterialTheme.colorScheme.onSurfaceVariant else contentColor.copy(alpha = 0.80f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickChipAction(
     title: String,
     icon: ImageVector,
     color: Color,
     onClick: () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 2.dp,
-        shadowElevation = 2.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
-            .width(106.dp)
+            .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
     ) {
-        Column(
-            modifier = Modifier.padding(vertical = 14.dp, horizontal = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+        Row(
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(42.dp)
-                    .clip(RoundedCornerShape(13.dp))
-                    .background(color.copy(alpha = 0.14f)),
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(color.copy(alpha = 0.13f)),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(22.dp))
+                Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(16.dp))
             }
-            Spacer(Modifier.height(8.dp))
             Text(
                 text = title,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                maxLines = 1
             )
         }
     }
@@ -604,22 +743,25 @@ private fun AlertBannerRow(
     onClick: () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(15.dp),
         color = bgColor,
+        border = BorderStroke(1.dp, color.copy(alpha = 0.28f)),
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(15.dp))
             .clickable(onClick = onClick)
     ) {
         Row(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.padding(13.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(24.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleSmall, color = color, fontWeight = FontWeight.Bold)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = color.copy(alpha = 0.85f))
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = color.copy(alpha = 0.88f))
             }
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = null, tint = color)
         }
     }
 }

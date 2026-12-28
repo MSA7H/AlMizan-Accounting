@@ -1123,15 +1123,16 @@ class AccountingRepository(
         require(payload.accounts.isNotEmpty()) { "النسخة الأساسية لا تحتوي على شجرة الحسابات" }
 
         val localSettings = getSettings()
-        val mergedSettings = payload.settings.copy(
+        val safeRemoteSettings = SyncCodec.sanitizeDeserializedSettings(payload.settings, localSettings)
+        val mergedSettings = safeRemoteSettings.copy(
             id = 1,
             // Preserve THIS device's own connection & UI settings!
             darkMode = localSettings.darkMode,
-            bridgeHost = localSettings.bridgeHost.ifBlank { payload.settings.bridgeHost },
-            bridgePort = if (localSettings.bridgePort > 0) localSettings.bridgePort else payload.settings.bridgePort,
-            bridgeToken = localSettings.bridgeToken.ifBlank { payload.settings.bridgeToken },
-            defaultA4Printer = localSettings.defaultA4Printer.ifBlank { payload.settings.defaultA4Printer },
-            defaultTsplPrinter = localSettings.defaultTsplPrinter.ifBlank { payload.settings.defaultTsplPrinter },
+            bridgeHost = localSettings.bridgeHost.ifBlank { safeRemoteSettings.bridgeHost },
+            bridgePort = if (localSettings.bridgePort > 0) localSettings.bridgePort else safeRemoteSettings.bridgePort,
+            bridgeToken = localSettings.bridgeToken.ifBlank { safeRemoteSettings.bridgeToken },
+            defaultA4Printer = localSettings.defaultA4Printer.ifBlank { safeRemoteSettings.defaultA4Printer },
+            defaultTsplPrinter = localSettings.defaultTsplPrinter.ifBlank { safeRemoteSettings.defaultTsplPrinter },
             syncEnabled = localSettings.syncEnabled,
             syncMode = localSettings.syncMode,
             syncShopCode = localSettings.syncShopCode,
@@ -1609,7 +1610,7 @@ class AccountingRepository(
             settingsDao.deleteAllUsers()
 
             // Restore in FK-safe order
-            settingsDao.upsert(payload.settings.copy(id = 1))
+            settingsDao.upsert(SyncCodec.sanitizeDeserializedSettings(payload.settings))
             accountDao.insertAll(payload.accounts)
             settingsDao.insertAllUsers(payload.users.ifEmpty { DatabaseSeeder.defaultUsers() })
             contactDao.insertAll(payload.contacts)

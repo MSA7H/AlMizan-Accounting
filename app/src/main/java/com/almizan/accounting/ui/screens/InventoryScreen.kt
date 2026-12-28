@@ -1,5 +1,6 @@
 package com.almizan.accounting.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -16,13 +17,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.almizan.accounting.data.local.entity.LabelPrintAlgorithm
 import com.almizan.accounting.data.local.entity.ProductEntity
 import com.almizan.accounting.data.local.entity.StockMovementType
-import com.almizan.accounting.ui.components.BarcodePrintDialog
-import com.almizan.accounting.ui.components.BarcodeScannerDialog
-import com.almizan.accounting.ui.components.EmptyStateCard
-import com.almizan.accounting.ui.components.ProductThumbnail
-import com.almizan.accounting.ui.components.StatusBadge
+import com.almizan.accounting.domain.UnitPackHelper
+import com.almizan.accounting.ui.components.*
 import com.almizan.accounting.ui.theme.*
 import com.almizan.accounting.ui.viewmodel.AccountingViewModel
 import com.almizan.accounting.ui.viewmodel.AppUiState
@@ -36,8 +35,9 @@ fun InventoryScreen(
 ) {
     var selectedTab by remember { mutableStateOf(0) } // 0 = Products, 1 = Stock Movements
     var search by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf("ALL") }
     var lowStockOnly by remember { mutableStateOf(false) }
-    var editorMode by remember { mutableStateOf<Pair<Boolean, ProductEntity?>>(false to null) } // (isOpen, existing)
+    var editorMode by remember { mutableStateOf<Pair<Boolean, ProductEntity?>>(false to null) }
     var adjustingProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var barcodeProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var showSearchScanner by remember { mutableStateOf(false) }
@@ -57,25 +57,38 @@ fun InventoryScreen(
     }
 
     val baseCur = state.settings.baseCurrency
-    val totalCostVal = remember(state.products) { state.products.sumOf { it.stockQuantity * it.purchasePrice } }
-    val totalRetailVal = remember(state.products) { state.products.sumOf { it.stockQuantity * it.salePrice } }
+    val labelAlgoBadge = LabelPrintAlgorithm.shortBadgeAr(state.settings.labelPrintAlgorithm)
+    val totalCostVal = remember(state.products) { state.products.sumOf { (it.stockQuantity.coerceAtLeast(0.0)) * it.purchasePrice } }
+    val totalRetailVal = remember(state.products) { state.products.sumOf { (it.stockQuantity.coerceAtLeast(0.0)) * it.salePrice } }
+    val expectedProfitVal = (totalRetailVal - totalCostVal).coerceAtLeast(0.0)
 
-    val filteredProducts = remember(state.products, search, lowStockOnly) {
+    val categoryPills = remember(state.products) {
+        val grouped = state.products.groupingBy { it.category.trim().ifBlank { "عام" } }.eachCount()
+        buildList {
+            add(CategoryPillItem("ALL", "كل الأصناف", badgeCount = state.products.size))
+            grouped.entries.sortedByDescending { it.value }.forEach { (cat, cnt) ->
+                add(CategoryPillItem(cat, cat, badgeCount = cnt))
+            }
+        }
+    }
+
+    val filteredProducts = remember(state.products, search, selectedCategory, lowStockOnly) {
         state.products.filter { p ->
+            val catOk = selectedCategory == "ALL" || p.category.trim().ifBlank { "عام" } == selectedCategory
             val lowOk = !lowStockOnly || p.stockQuantity <= p.minStockLevel
             val qOk = search.isBlank() ||
                 p.name.contains(search, true) ||
                 p.sku.contains(search, true) ||
                 p.category.contains(search, true) ||
                 p.importerName.contains(search, true)
-            lowOk && qOk
+            catOk && lowOk && qOk
         }
     }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("المخزون والمنتجات", fontWeight = FontWeight.Bold) },
+                title = { Text("المخزون والمنتجات والباركود", fontWeight = FontWeight.Bold) },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = EmeraldDeep,
                     titleContentColor = Color.White,
@@ -95,7 +108,7 @@ fun InventoryScreen(
                     containerColor = EmeraldDeep,
                     contentColor = Color.White,
                     icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                    text = { Text("إضافة منتج ذكي") }
+                    text = { Text("إضافة منتج ذكي", fontWeight = FontWeight.Bold) }
                 )
             }
         }
@@ -106,38 +119,21 @@ fun InventoryScreen(
                 .padding(padding)
                 .background(MaterialTheme.colorScheme.background)
         ) {
-            // Valuation Summary Strip
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 2.dp,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Text("رأس مال المخزون (علينا)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(Formatters.formatMoney(totalCostVal, baseCur), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = EmeraldPrimary)
-                    }
-                }
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 2.dp,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Text("القيمة البيعية (مفرد)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(Formatters.formatMoney(totalRetailVal, baseCur), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = ProfitGreen)
-                    }
-                }
+            // 3-Column Valuation & Margin Summary Strip
+            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                MetricSummaryStrip(
+                    cells = listOf(
+                        SummaryMetricCell("رأس المال (علينا)", Formatters.formatCompactMoney(totalCostVal, baseCur), EmeraldPrimary),
+                        SummaryMetricCell("القيمة البيعية", Formatters.formatCompactMoney(totalRetailVal, baseCur), InfoBlue),
+                        SummaryMetricCell("الربح المتوقع", Formatters.formatCompactMoney(expectedProfitVal, baseCur), ProfitGreen)
+                    )
+                )
             }
 
-            TabRow(selectedTabIndex = selectedTab) {
+            TabRow(
+                selectedTabIndex = selectedTab,
+                containerColor = MaterialTheme.colorScheme.surface
+            ) {
                 Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("المنتجات (${state.products.size})") })
                 Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("حركة المخزون (${state.stockMovements.size})") })
             }
@@ -178,14 +174,23 @@ fun InventoryScreen(
                     )
                 }
 
+                if (categoryPills.size > 2) {
+                    CategoryPillBar(
+                        items = categoryPills,
+                        selectedKey = selectedCategory,
+                        onSelect = { selectedCategory = it },
+                        modifier = Modifier.padding(bottom = 6.dp)
+                    )
+                }
+
                 LazyColumn(
-                    contentPadding = PaddingValues(16.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     if (filteredProducts.isEmpty()) {
                         item {
                             EmptyStateCard(
-                                icon = Icons.Default.Inventory,
+                                icon = Icons.Default.Inventory2,
                                 title = "لا توجد أصناف مطابقة",
                                 subtitle = "أضف أصنافك مع باركود تسلسلي، اسم المستورد، والسعر علينا والجملة والمفرد.",
                                 actionLabel = "إضافة منتج ذكي",
@@ -196,21 +201,21 @@ fun InventoryScreen(
                     items(filteredProducts, key = { it.id }) { prod ->
                         val isLow = prod.stockQuantity <= prod.minStockLevel
                         Card(
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(18.dp),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                            border = BorderStroke(1.dp, if (isLow) LossRed.copy(alpha = 0.35f) else MaterialTheme.colorScheme.outlineVariant)
                         ) {
                             Column(modifier = Modifier.padding(14.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(11.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     ProductThumbnail(
                                         imagePath1 = prod.imagePath1,
                                         imagePath2 = prod.imagePath2,
                                         productName = prod.name,
-                                        size = 56.dp
+                                        size = 58.dp
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(prod.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -219,7 +224,7 @@ fun InventoryScreen(
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
-                                        val packInfo = com.almizan.accounting.domain.UnitPackHelper.formatPackagingSummary(prod)
+                                        val packInfo = UnitPackHelper.formatPackagingSummary(prod)
                                         if (packInfo.isNotBlank()) {
                                             Text(
                                                 packInfo,
@@ -245,14 +250,13 @@ fun InventoryScreen(
                                         }
                                     }
                                     StatusBadge(
-                                        text = com.almizan.accounting.domain.UnitPackHelper.formatMixedQuantityAr(prod.stockQuantity, prod),
+                                        text = UnitPackHelper.formatMixedQuantityAr(prod.stockQuantity, prod),
                                         color = if (isLow) LossRed else ProfitGreen
                                     )
                                 }
 
                                 Spacer(Modifier.height(10.dp))
 
-                                // 3-Tier Price Strip (علينا / جملة / مفرد)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -262,30 +266,42 @@ fun InventoryScreen(
                                     PriceMiniPill("مفرد", Formatters.formatCompactMoney(prod.salePrice, baseCur), ProfitGreen, Modifier.weight(1f))
                                 }
 
-                                Spacer(Modifier.height(6.dp))
+                                Spacer(Modifier.height(8.dp))
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.End,
+                                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    TextButton(onClick = { barcodeProduct = prod }, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                                        Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp), tint = EmeraldPrimary)
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("باركود TSPL", color = EmeraldPrimary)
+                                    FilledTonalButton(
+                                        onClick = { barcodeProduct = prod },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Icon(
+                                            if (state.settings.labelPrintAlgorithm == LabelPrintAlgorithm.VECTOR_PDF) Icons.Default.PictureAsPdf else Icons.Default.QrCode2,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Spacer(Modifier.width(5.dp))
+                                        Text("ملصق ($labelAlgoBadge)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                                     }
-                                    TextButton(onClick = { adjustingProduct = prod }, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                                        Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(3.dp))
-                                        Text("جرد")
-                                    }
-                                    IconButton(onClick = { editorMode = true to prod }) {
-                                        Icon(Icons.Default.Edit, contentDescription = "تعديل", tint = InfoBlue)
+
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        TextButton(onClick = { adjustingProduct = prod }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                            Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(3.dp))
+                                            Text("جرد")
+                                        }
+                                        IconButton(onClick = { editorMode = true to prod }) {
+                                            Icon(Icons.Default.Edit, contentDescription = "تعديل", tint = InfoBlue)
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                    item { Spacer(Modifier.height(76.dp)) }
+                    item { Spacer(Modifier.height(80.dp)) }
                 }
             } else {
                 LazyColumn(
@@ -304,13 +320,14 @@ fun InventoryScreen(
                     items(state.stockMovements, key = { it.id }) { mv ->
                         val isIn = mv.quantityDelta >= 0
                         Card(
-                            shape = RoundedCornerShape(12.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(12.dp),
+                                    .padding(13.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -351,7 +368,7 @@ fun InventoryScreen(
             product = prod,
             settings = state.settings,
             initialCopies = 1,
-            onSaveDefaultSize = { w, h, g -> viewModel.saveDefaultLabelSize(w, h, g) },
+            onSaveDefaultSize = { w, h, g, algo -> viewModel.saveDefaultLabelSize(w, h, g, algo) },
             onDismiss = { barcodeProduct = null },
             onMessage = { viewModel.emitMessage(it) }
         )
@@ -363,8 +380,8 @@ fun InventoryScreen(
         var baseDeltaText by remember(prod.id) { mutableStateOf("") }
         var isIncrease by remember(prod.id) { mutableStateOf(true) }
         var notes by remember(prod.id) { mutableStateOf("") }
-        val hasPack = com.almizan.accounting.domain.UnitPackHelper.hasPackaging(prod)
-        val totalBaseDelta = com.almizan.accounting.domain.UnitPackHelper.toBaseQuantity(
+        val hasPack = UnitPackHelper.hasPackaging(prod)
+        val totalBaseDelta = UnitPackHelper.toBaseQuantity(
             largeCount = largeDeltaText.toDoubleOrNull() ?: 0.0,
             midCount = midDeltaText.toDoubleOrNull() ?: 0.0,
             baseCount = baseDeltaText.toDoubleOrNull() ?: 0.0,
@@ -377,7 +394,7 @@ fun InventoryScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "الرصيد الحالي: ${com.almizan.accounting.domain.UnitPackHelper.formatMixedQuantityAr(prod.stockQuantity, prod, includeBaseTotalIfPacked = true)}",
+                        "الرصيد الحالي: ${UnitPackHelper.formatMixedQuantityAr(prod.stockQuantity, prod, includeBaseTotalIfPacked = true)}",
                         fontWeight = FontWeight.SemiBold,
                         color = EmeraldPrimary
                     )
@@ -387,7 +404,7 @@ fun InventoryScreen(
                     }
                     if (hasPack) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (com.almizan.accounting.domain.UnitPackHelper.hasLargeUnit(prod)) {
+                            if (UnitPackHelper.hasLargeUnit(prod)) {
                                 OutlinedTextField(
                                     value = largeDeltaText,
                                     onValueChange = { largeDeltaText = it },
@@ -397,7 +414,7 @@ fun InventoryScreen(
                                     modifier = Modifier.weight(1f)
                                 )
                             }
-                            if (com.almizan.accounting.domain.UnitPackHelper.hasMidUnit(prod)) {
+                            if (UnitPackHelper.hasMidUnit(prod)) {
                                 OutlinedTextField(
                                     value = midDeltaText,
                                     onValueChange = { midDeltaText = it },
@@ -418,7 +435,7 @@ fun InventoryScreen(
                         }
                         if (totalBaseDelta > 0.0) {
                             Text(
-                                "إجمالي التسوية: ${com.almizan.accounting.domain.UnitPackHelper.formatMixedQuantityAr(totalBaseDelta, prod, includeBaseTotalIfPacked = true)}",
+                                "إجمالي التسوية: ${UnitPackHelper.formatMixedQuantityAr(totalBaseDelta, prod, includeBaseTotalIfPacked = true)}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = InfoBlue,
                                 fontWeight = FontWeight.Bold

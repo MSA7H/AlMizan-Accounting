@@ -1,6 +1,7 @@
 package com.almizan.accounting.util
 
 import com.almizan.accounting.data.local.entity.CompanySettingsEntity
+import com.almizan.accounting.data.local.entity.LabelPrintAlgorithm
 import com.almizan.accounting.data.local.entity.SyncMode
 import com.google.gson.Gson
 import java.nio.charset.StandardCharsets
@@ -220,6 +221,7 @@ data class SharedSettingsSyncPayload(
     val labelHeightMm: Int = 30,
     val labelGapMm: Int = 2,
     val labelDensity: Int = 10,
+    val labelPrintAlgorithm: String = LabelPrintAlgorithm.TSPL,
     val qrChannelLabel: String = "",
     val qrChannelUrl: String = "",
     val showQrOnInvoices: Boolean = true,
@@ -304,6 +306,49 @@ object SyncCodec {
         }.getOrNull()
     }
 
+    @Suppress("USELESS_ELVIS")
+    fun sanitizeDeserializedSettings(
+        raw: CompanySettingsEntity,
+        fallback: CompanySettingsEntity = CompanySettingsEntity()
+    ): CompanySettingsEntity {
+        return raw.copy(
+            id = 1,
+            companyName = (raw.companyName ?: fallback.companyName).ifBlank { fallback.companyName },
+            businessActivity = raw.businessActivity ?: fallback.businessActivity,
+            phone = raw.phone ?: fallback.phone,
+            address = raw.address ?: fallback.address,
+            taxNumber = raw.taxNumber ?: "",
+            baseCurrency = (raw.baseCurrency ?: fallback.baseCurrency).ifBlank { "IQD" },
+            secondaryCurrency = (raw.secondaryCurrency ?: fallback.secondaryCurrency).ifBlank { "USD" },
+            exchangeRate = if (raw.exchangeRate > 0.0) raw.exchangeRate else fallback.exchangeRate,
+            invoiceFooter = raw.invoiceFooter ?: fallback.invoiceFooter,
+            bridgeHost = raw.bridgeHost ?: "",
+            bridgePort = if (raw.bridgePort in 1024..65535) raw.bridgePort else 9191,
+            bridgeToken = raw.bridgeToken ?: "",
+            defaultA4Printer = raw.defaultA4Printer ?: "",
+            defaultTsplPrinter = raw.defaultTsplPrinter ?: "",
+            labelWidthMm = if (raw.labelWidthMm > 0) raw.labelWidthMm.coerceIn(20, 110) else 50,
+            labelHeightMm = if (raw.labelHeightMm > 0) raw.labelHeightMm.coerceIn(15, 100) else 30,
+            labelGapMm = if (raw.labelGapMm > 0) raw.labelGapMm.coerceIn(1, 10) else 2,
+            labelDensity = if (raw.labelDensity > 0) raw.labelDensity.coerceIn(1, 15) else 10,
+            labelPrintAlgorithm = LabelPrintAlgorithm.normalize(raw.labelPrintAlgorithm ?: fallback.labelPrintAlgorithm),
+            qrChannelLabel = raw.qrChannelLabel ?: fallback.qrChannelLabel,
+            qrChannelUrl = raw.qrChannelUrl ?: "",
+            qrSecondaryLabel = raw.qrSecondaryLabel ?: fallback.qrSecondaryLabel,
+            qrSecondaryUrl = raw.qrSecondaryUrl ?: "",
+            invoiceQrSizePt = if (raw.invoiceQrSizePt > 0) raw.invoiceQrSizePt.coerceIn(44, 96) else 66,
+            bridgePrintDpi = if (raw.bridgePrintDpi > 0) raw.bridgePrintDpi.coerceIn(150, 600) else 600,
+            invoiceTitleSale = (raw.invoiceTitleSale ?: fallback.invoiceTitleSale).ifBlank { "فاتورة مبيعات" },
+            invoiceFontScale = if (raw.invoiceFontScale > 0f) raw.invoiceFontScale.coerceIn(0.8f, 1.35f) else 1.0f,
+            invoiceMarginPt = if (raw.invoiceMarginPt > 0) raw.invoiceMarginPt.coerceIn(16, 44) else 28,
+            invoiceCopiesDefault = if (raw.invoiceCopiesDefault > 0) raw.invoiceCopiesDefault.coerceIn(1, 20) else 1,
+            syncMode = (raw.syncMode ?: fallback.syncMode).ifBlank { SyncMode.WINDOWS_BRIDGE },
+            syncShopCode = sanitizeShopCode(raw.syncShopCode ?: fallback.syncShopCode),
+            syncCloudUrl = raw.syncCloudUrl ?: "",
+            syncApiKey = raw.syncApiKey ?: ""
+        )
+    }
+
     fun toSharedSettingsPayload(s: CompanySettingsEntity): SharedSettingsSyncPayload = SharedSettingsSyncPayload(
         companyName = s.companyName,
         businessActivity = s.businessActivity,
@@ -320,6 +365,7 @@ object SyncCodec {
         labelHeightMm = s.labelHeightMm,
         labelGapMm = s.labelGapMm,
         labelDensity = s.labelDensity,
+        labelPrintAlgorithm = LabelPrintAlgorithm.normalize(s.labelPrintAlgorithm),
         qrChannelLabel = s.qrChannelLabel,
         qrChannelUrl = s.qrChannelUrl,
         showQrOnInvoices = s.showQrOnInvoices,
@@ -342,43 +388,46 @@ object SyncCodec {
         invoiceCopiesDefault = s.invoiceCopiesDefault
     )
 
+    @Suppress("USELESS_ELVIS")
     fun mergeSharedSettings(local: CompanySettingsEntity, remote: SharedSettingsSyncPayload): CompanySettingsEntity {
+        val safeAlgo = LabelPrintAlgorithm.normalize(remote.labelPrintAlgorithm ?: local.labelPrintAlgorithm)
         return local.copy(
-            companyName = remote.companyName.ifBlank { local.companyName },
-            businessActivity = remote.businessActivity,
-            phone = remote.phone,
-            address = remote.address,
-            taxNumber = remote.taxNumber,
-            baseCurrency = remote.baseCurrency.ifBlank { local.baseCurrency },
-            secondaryCurrency = remote.secondaryCurrency.ifBlank { local.secondaryCurrency },
+            companyName = (remote.companyName ?: "").ifBlank { local.companyName },
+            businessActivity = remote.businessActivity ?: local.businessActivity,
+            phone = remote.phone ?: local.phone,
+            address = remote.address ?: local.address,
+            taxNumber = remote.taxNumber ?: local.taxNumber,
+            baseCurrency = (remote.baseCurrency ?: "").ifBlank { local.baseCurrency },
+            secondaryCurrency = (remote.secondaryCurrency ?: "").ifBlank { local.secondaryCurrency },
             exchangeRate = if (remote.exchangeRate > 0.0) remote.exchangeRate else local.exchangeRate,
             defaultTaxRate = remote.defaultTaxRate,
             pinEnabled = remote.pinEnabled,
-            invoiceFooter = remote.invoiceFooter,
-            labelWidthMm = remote.labelWidthMm.coerceIn(20, 110),
-            labelHeightMm = remote.labelHeightMm.coerceIn(15, 100),
-            labelGapMm = remote.labelGapMm.coerceIn(1, 10),
-            labelDensity = remote.labelDensity.coerceIn(1, 15),
-            qrChannelLabel = remote.qrChannelLabel,
-            qrChannelUrl = remote.qrChannelUrl,
+            invoiceFooter = remote.invoiceFooter ?: local.invoiceFooter,
+            labelWidthMm = if (remote.labelWidthMm > 0) remote.labelWidthMm.coerceIn(20, 110) else local.labelWidthMm,
+            labelHeightMm = if (remote.labelHeightMm > 0) remote.labelHeightMm.coerceIn(15, 100) else local.labelHeightMm,
+            labelGapMm = if (remote.labelGapMm > 0) remote.labelGapMm.coerceIn(1, 10) else local.labelGapMm,
+            labelDensity = if (remote.labelDensity > 0) remote.labelDensity.coerceIn(1, 15) else local.labelDensity,
+            labelPrintAlgorithm = safeAlgo,
+            qrChannelLabel = remote.qrChannelLabel ?: local.qrChannelLabel,
+            qrChannelUrl = remote.qrChannelUrl ?: local.qrChannelUrl,
             showQrOnInvoices = remote.showQrOnInvoices,
-            qrSecondaryLabel = remote.qrSecondaryLabel,
-            qrSecondaryUrl = remote.qrSecondaryUrl,
+            qrSecondaryLabel = remote.qrSecondaryLabel ?: local.qrSecondaryLabel,
+            qrSecondaryUrl = remote.qrSecondaryUrl ?: local.qrSecondaryUrl,
             showSecondaryQrOnInvoices = remote.showSecondaryQrOnInvoices,
-            invoiceQrSizePt = remote.invoiceQrSizePt.coerceIn(44, 96),
+            invoiceQrSizePt = if (remote.invoiceQrSizePt > 0) remote.invoiceQrSizePt.coerceIn(44, 96) else local.invoiceQrSizePt,
             bridgeMonochromeOnly = remote.bridgeMonochromeOnly,
-            bridgePrintDpi = remote.bridgePrintDpi.coerceIn(150, 600),
+            bridgePrintDpi = if (remote.bridgePrintDpi > 0) remote.bridgePrintDpi.coerceIn(150, 600) else local.bridgePrintDpi,
             bridgeArchivePdf = remote.bridgeArchivePdf,
-            invoiceTitleSale = remote.invoiceTitleSale.ifBlank { local.invoiceTitleSale },
-            invoiceFontScale = remote.invoiceFontScale.coerceIn(0.8f, 1.35f),
-            invoiceMarginPt = remote.invoiceMarginPt.coerceIn(16, 42),
+            invoiceTitleSale = (remote.invoiceTitleSale ?: "").ifBlank { local.invoiceTitleSale },
+            invoiceFontScale = if (remote.invoiceFontScale > 0f) remote.invoiceFontScale.coerceIn(0.8f, 1.35f) else local.invoiceFontScale,
+            invoiceMarginPt = if (remote.invoiceMarginPt > 0) remote.invoiceMarginPt.coerceIn(16, 44) else local.invoiceMarginPt,
             invoiceShowPriceTier = remote.invoiceShowPriceTier,
             invoiceShowItemUnit = remote.invoiceShowItemUnit,
             invoiceShowNotes = remote.invoiceShowNotes,
             invoiceShowRemaining = remote.invoiceShowRemaining,
             invoiceShowSignatureLine = remote.invoiceShowSignatureLine,
             invoiceShowTaxNumber = remote.invoiceShowTaxNumber,
-            invoiceCopiesDefault = remote.invoiceCopiesDefault.coerceIn(1, 20)
+            invoiceCopiesDefault = if (remote.invoiceCopiesDefault > 0) remote.invoiceCopiesDefault.coerceIn(1, 20) else local.invoiceCopiesDefault
         )
     }
 

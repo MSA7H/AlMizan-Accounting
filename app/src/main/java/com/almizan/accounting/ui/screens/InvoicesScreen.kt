@@ -1,6 +1,7 @@
 package com.almizan.accounting.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -36,13 +37,18 @@ import com.almizan.accounting.domain.AccountingCalculator
 import com.almizan.accounting.domain.InvoiceDraftItem
 import com.almizan.accounting.domain.UnitPackHelper
 import com.almizan.accounting.ui.components.BarcodeScannerDialog
+import com.almizan.accounting.ui.components.CategoryPillBar
+import com.almizan.accounting.ui.components.CategoryPillItem
 import com.almizan.accounting.ui.components.DropdownPickerField
 import com.almizan.accounting.ui.components.EmptyStateCard
+import com.almizan.accounting.ui.components.MetricSummaryStrip
 import com.almizan.accounting.ui.components.ProductThumbnail
 import com.almizan.accounting.ui.components.StatusBadge
+import com.almizan.accounting.ui.components.SummaryMetricCell
 import com.almizan.accounting.ui.theme.*
 import com.almizan.accounting.ui.viewmodel.AccountingViewModel
 import com.almizan.accounting.ui.viewmodel.AppUiState
+import com.almizan.accounting.util.AndroidSystemPrintHelper
 import com.almizan.accounting.util.CsvExporter
 import com.almizan.accounting.util.Formatters
 import com.almizan.accounting.util.PdfExporter
@@ -68,7 +74,9 @@ fun InvoicesScreen(
     state: AppUiState,
     viewModel: AccountingViewModel,
     initialCreateType: String? = null,
-    onConsumedInitialCreate: () -> Unit = {}
+    onConsumedInitialCreate: () -> Unit = {},
+    initialSelectedInvoiceId: Long? = null,
+    onConsumedInitialInvoice: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var filterTab by remember { mutableStateOf("ALL") } // ALL, SALE, PURCHASE, UNPAID
@@ -80,6 +88,13 @@ fun InvoicesScreen(
         if (initialCreateType != null) {
             creatingType = initialCreateType
             onConsumedInitialCreate()
+        }
+    }
+
+    LaunchedEffect(initialSelectedInvoiceId) {
+        if (initialSelectedInvoiceId != null) {
+            selectedInvoiceId = initialSelectedInvoiceId
+            onConsumedInitialInvoice()
         }
     }
 
@@ -126,6 +141,25 @@ fun InvoicesScreen(
         }
     }
 
+    val baseCur = state.settings.baseCurrency
+    val activeFiltered = remember(filtered) { filtered.filter { it.status != InvoiceStatus.VOID } }
+    val sumTotalBase = remember(activeFiltered) { activeFiltered.sumOf { it.totalBaseAmount } }
+    val sumPaidBase = remember(activeFiltered) { activeFiltered.sumOf { it.paidBaseAmount } }
+    val sumRemBase = remember(activeFiltered) { activeFiltered.sumOf { it.remainingBaseAmount } }
+
+    val filterPills = remember(state.invoices) {
+        listOf(
+            CategoryPillItem("ALL", "الكل", badgeCount = state.invoices.size),
+            CategoryPillItem("SALE", "مبيعات", badgeCount = state.invoices.count { it.type == InvoiceType.SALE }),
+            CategoryPillItem("PURCHASE", "مشتريات", badgeCount = state.invoices.count { it.type == InvoiceType.PURCHASE }),
+            CategoryPillItem(
+                "UNPAID",
+                "آجل / ذمم",
+                badgeCount = state.invoices.count { it.status == InvoiceStatus.UNPAID || it.status == InvoiceStatus.PARTIAL }
+            )
+        )
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -161,7 +195,7 @@ fun InvoicesScreen(
                     containerColor = EmeraldDeep,
                     contentColor = Color.White,
                     icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                    text = { Text("فاتورة بيع") }
+                    text = { Text("فاتورة بيع", fontWeight = FontWeight.Bold) }
                 )
             }
         }
@@ -172,32 +206,43 @@ fun InvoicesScreen(
                 .padding(padding)
                 .background(MaterialTheme.colorScheme.background)
         ) {
+            // Live Filtered Summary Strip
+            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                MetricSummaryStrip(
+                    cells = listOf(
+                        SummaryMetricCell("إجمالي القائمة", Formatters.formatCompactMoney(sumTotalBase, baseCur), EmeraldPrimary),
+                        SummaryMetricCell("المدفوع", Formatters.formatCompactMoney(sumPaidBase, baseCur), ProfitGreen),
+                        SummaryMetricCell("المتبقي ذمم", Formatters.formatCompactMoney(sumRemBase, baseCur), if (sumRemBase > 0.01) LossRed else ProfitGreen)
+                    )
+                )
+            }
+
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text("بحث برقم الفاتورة أو اسم العميل أو البائع...") },
+                placeholder = { Text("بحث برقم الفاتورة أو العميل أو البائع...") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (searchQuery.isNotBlank()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(Icons.Default.Close, contentDescription = "مسح")
+                        }
+                    }
+                },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .padding(horizontal = 16.dp)
             )
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf("ALL" to "الكل", "SALE" to "مبيعات", "PURCHASE" to "مشتريات", "UNPAID" to "آجل/ذمم").forEach { (key, label) ->
-                    FilterChip(
-                        selected = filterTab == key,
-                        onClick = { filterTab = key },
-                        label = { Text(label) }
-                    )
-                }
-            }
+            Spacer(Modifier.height(8.dp))
+
+            CategoryPillBar(
+                items = filterPills,
+                selectedKey = filterTab,
+                onSelect = { filterTab = it }
+            )
 
             LazyColumn(
                 contentPadding = PaddingValues(16.dp),
@@ -207,7 +252,7 @@ fun InvoicesScreen(
                     item {
                         EmptyStateCard(
                             icon = Icons.AutoMirrored.Filled.ReceiptLong,
-                            title = "لا توجد فواتير",
+                            title = "لا توجد فواتير مطابقة",
                             subtitle = "ابدأ بإنشاء فاتورة بيع أو شراء جديدة وسيتم ترحيل القيد المحاسبي والمخزون تلقائياً.",
                             actionLabel = "إنشاء فاتورة بيع",
                             onAction = { creatingType = InvoiceType.SALE }
@@ -218,10 +263,11 @@ fun InvoicesScreen(
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
                             .clickable { selectedInvoiceId = inv.id },
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                     ) {
                         Column(modifier = Modifier.padding(14.dp)) {
                             Row(
@@ -260,11 +306,14 @@ fun InvoicesScreen(
                                 )
                             }
                             Spacer(Modifier.height(2.dp))
-                            Text(inv.contactName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                            Spacer(Modifier.height(6.dp))
+                            Text(inv.contactName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(8.dp))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            Spacer(Modifier.height(8.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
                                     Formatters.formatDate(inv.dateMillis),
@@ -1824,7 +1873,7 @@ fun InvoiceDetailScreen(
                 }
             }
 
-            // Action 1: Print A4 via Windows 7 Bridge (B&W laser-optimized high-res PDF!)
+            // Action 1: Print A4 via Windows 7 Bridge + Direct Android PrintManager option
             Button(
                 onClick = { triggerBridgePrint() },
                 modifier = Modifier.fillMaxWidth().height(50.dp),
@@ -1838,6 +1887,32 @@ fun InvoiceDetailScreen(
                     else "طباعة A4 عبر الجسر (ملوّن • ${state.settings.bridgePrintDpi} DPI)",
                     fontWeight = FontWeight.Bold
                 )
+            }
+
+            OutlinedButton(
+                onClick = {
+                    runCatching {
+                        val pdf = PdfExporter.exportInvoicePdf(
+                            context = context,
+                            settings = state.settings,
+                            invoice = invoice,
+                            items = items,
+                            monochrome = false
+                        )
+                        AndroidSystemPrintHelper.printA4DocumentPdf(
+                            context = context,
+                            pdfFile = pdf,
+                            jobTitle = "Invoice_${invoice.invoiceNumber}",
+                            monochrome = false
+                        ).getOrThrow()
+                    }.onFailure { viewModel.emitMessage("تعذرت الطباعة المباشرة من أندرويد: ${it.message}") }
+                },
+                modifier = Modifier.fillMaxWidth().height(44.dp),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(Icons.Default.LocalPrintshop, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("طباعة مباشرة من أندرويد (طابعة Wi-Fi / حفظ PDF)", fontWeight = FontWeight.SemiBold)
             }
 
             // Action 2: Fast Share as Color Image (PNG) + Share as Color PDF

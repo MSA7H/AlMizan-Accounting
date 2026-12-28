@@ -876,4 +876,195 @@ bool printTestA4Page(
     return true;
 }
 
+static HDC openLabelPrinterJobDC(
+    const std::wstring& printerW,
+    int widthMm,
+    int heightMm,
+    int requestedDpi,
+    std::vector<uint8_t>& outDevModeBuf,
+    DWORD& outWinErr
+) {
+    outWinErr = 0;
+    DOCINFOW di{};
+    di.cbSize = sizeof(DOCINFOW);
+    di.lpszDocName = L"AlMizan Vector Label";
+
+    HANDLE hPrinter = nullptr;
+    DEVMODEW* validatedDevMode = nullptr;
+    if (OpenPrinterW(const_cast<LPWSTR>(printerW.c_str()), &hPrinter, nullptr)) {
+        LONG dmSize = DocumentPropertiesW(nullptr, hPrinter, const_cast<LPWSTR>(printerW.c_str()), nullptr, nullptr, 0);
+        if (dmSize >= static_cast<LONG>(sizeof(DEVMODEW))) {
+            std::vector<uint8_t> inBuf(static_cast<size_t>(dmSize), 0);
+            outDevModeBuf.assign(static_cast<size_t>(dmSize), 0);
+            auto* inDm = reinterpret_cast<DEVMODEW*>(inBuf.data());
+            auto* outDm = reinterpret_cast<DEVMODEW*>(outDevModeBuf.data());
+
+            if (DocumentPropertiesW(nullptr, hPrinter, const_cast<LPWSTR>(printerW.c_str()), inDm, nullptr, DM_OUT_BUFFER) == IDOK) {
+                DWORD origFields = inDm->dmFields;
+                int safeW = std::max(20, std::min(widthMm, 120));
+                int safeH = std::max(15, std::min(heightMm, 120));
+                if ((origFields & (DM_PAPERWIDTH | DM_PAPERLENGTH)) != 0) {
+                    inDm->dmFields |= DM_PAPERSIZE | DM_PAPERWIDTH | DM_PAPERLENGTH;
+                    inDm->dmPaperSize = DMPAPER_USER;
+                    inDm->dmPaperWidth = static_cast<short>(safeW * 10);   // tenths of mm
+                    inDm->dmPaperLength = static_cast<short>(safeH * 10);  // tenths of mm
+                }
+                if ((origFields & DM_ORIENTATION) != 0) {
+                    inDm->dmOrientation = DMORIENT_PORTRAIT;
+                }
+                if ((origFields & DM_COLOR) != 0) {
+                    inDm->dmColor = DMCOLOR_MONOCHROME;
+                }
+                if (requestedDpi >= 150 && requestedDpi <= 1200 && driverAdvertisesResolution(printerW, requestedDpi)) {
+                    inDm->dmFields |= DM_PRINTQUALITY | DM_YRESOLUTION;
+                    inDm->dmPrintQuality = static_cast<short>(requestedDpi);
+                    inDm->dmYResolution = static_cast<short>(requestedDpi);
+                }
+
+                if (DocumentPropertiesW(
+                        nullptr,
+                        hPrinter,
+                        const_cast<LPWSTR>(printerW.c_str()),
+                        outDm,
+                        inDm,
+                        DM_IN_BUFFER | DM_OUT_BUFFER
+                    ) == IDOK) {
+                    validatedDevMode = outDm;
+                }
+            }
+        }
+        ClosePrinter(hPrinter);
+    }
+
+    if (validatedDevMode != nullptr) {
+        HDC hdc = CreateDCW(L"WINSPOOL", printerW.c_str(), nullptr, validatedDevMode);
+        if (hdc != nullptr) {
+            if (StartDocW(hdc, &di) > 0) {
+                return hdc;
+            }
+            outWinErr = GetLastError();
+            DeleteDC(hdc);
+        } else {
+            outWinErr = GetLastError();
+        }
+    }
+
+    outDevModeBuf.clear();
+    HDC fallbackHdc = CreateDCW(L"WINSPOOL", printerW.c_str(), nullptr, nullptr);
+    if (!fallbackHdc) {
+        outWinErr = GetLastError();
+        return nullptr;
+    }
+    if (StartDocW(fallbackHdc, &di) <= 0) {
+        outWinErr = GetLastError();
+        DeleteDC(fallbackHdc);
+        return nullptr;
+    }
+    return fallbackHdc;
+}
+
+bool printVectorLabelPages(
+    const std::string& printerNameUtf8,
+    const std::string& /*docTitleUtf8*/,
+    const std::vector<std::vector<uint8_t>>& pngPages,
+    int widthMm,
+    int heightMm,
+    int copies,
+    int requestedDpi,
+    std::string& outError
+) {
+    if (pngPages.empty()) {
+        outError = "لا توجد صفحات ملصق للطباعة";
+        return false;
+    }
+    std::string target = resolveTsplPrinterName(printerNameUtf8);
+    if (target.empty()) {
+        outError = "لم يتم تحديد طابعة الملصقات الحرارية في ويندوز";
+        return false;
+    }
+
+    std::wstring printerW = utf8ToWide(target);
+    int cleared = 0;
+    bool resumed = false;
+    std::string hwWarn;
+    healAndInspectPrinterQueue(printerW, false, cleared, resumed, hwWarn);
+
+    int safeCopies = std::max(1, std::min(copies, 200));
+    std::vector<uint8_t> dmBuf;
+    DWORD winErr = 0;
+    HDC hdc = openLabelPrinterJobDC(printerW, widthMm, heightMm, requestedDpi, dmBuf, winErr);
+    if (!hdc) {
+        outError = "تعذر بدء طباعة الملصق المتجهي على (" + target + ") خطأ " + std::to_string(winErr);
+        if (!hwWarn.empty()) outError += " — " + hwWarn;
+        return false;
+    }
+
+    int pageW = GetDeviceCaps(hdc, HORZRES);
+    int pageH = GetDeviceCaps(hdc, VERTRES);
+    bool allOk = true;
+
+    for (int copy = 0; copy < safeCopies && allOk; ++copy) {
+        for (size_t idx = 0; idx < pngPages.size() && allOk; ++idx) {
+            const auto& bytes = pngPages[idx];
+            if (bytes.empty()) continue;
+
+            HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes.size());
+            if (!hMem) {
+                outError = "نفاد الذاكرة أثناء تجهيز الملصق";
+                allOk = false;
+                break;
+            }
+            void* pMem = GlobalLock(hMem);
+            memcpy(pMem, bytes.data(), bytes.size());
+            GlobalUnlock(hMem);
+
+            IStream* pStream = nullptr;
+            if (FAILED(CreateStreamOnHGlobal(hMem, TRUE, &pStream)) || !pStream) {
+                GlobalFree(hMem);
+                outError = "فشل إنشاء مجرى صورة الملصق";
+                allOk = false;
+                break;
+            }
+
+            Gdiplus::Bitmap* bmp = Gdiplus::Bitmap::FromStream(pStream);
+            if (!bmp || bmp->GetLastStatus() != Gdiplus::Ok) {
+                delete bmp;
+                pStream->Release();
+                outError = "فشل فك تشفير صورة الملصق المتجهي";
+                allOk = false;
+                break;
+            }
+
+            if (StartPage(hdc) <= 0) {
+                delete bmp;
+                pStream->Release();
+                outError = "فشل StartPage لطابعة الملصقات (" + target + ")";
+                allOk = false;
+                break;
+            }
+
+            bool drawn = renderBitmapBandedGdi(hdc, bmp, pageW, pageH, true, outError);
+            delete bmp;
+            pStream->Release();
+
+            if (!drawn || EndPage(hdc) <= 0) {
+                if (outError.empty()) outError = "فشل EndPage لطابعة الملصقات (" + target + ")";
+                allOk = false;
+                break;
+            }
+        }
+    }
+
+    if (allOk) {
+        if (EndDoc(hdc) <= 0) {
+            outError = "فشل EndDoc في طابور طباعة الملصقات";
+            allOk = false;
+        }
+    } else {
+        AbortDoc(hdc);
+    }
+    DeleteDC(hdc);
+    return allOk;
+}
+
 } // namespace almizan

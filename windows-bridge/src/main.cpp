@@ -89,7 +89,7 @@ std::string buildStatusJson() {
     LeaveCriticalSection(&g_lock);
 
     std::ostringstream oss;
-    oss << "{\"ok\":true,\"app\":\"AlMizanPrintBridge\",\"version\":\"1.5.2\",\"syncHub\":true,\"os\":\"Windows 32-bit\","
+    oss << "{\"ok\":true,\"app\":\"AlMizanPrintBridge\",\"version\":\"1.6.0\",\"syncHub\":true,\"os\":\"Windows 32-bit\","
         << "\"computerName\":\"" << jsonEscape(pc) << "\","
         << "\"ip\":\"" << jsonEscape(ip) << "\","
         << "\"port\":" << cfg.port << ","
@@ -351,6 +351,44 @@ void handleHttpClient(SOCKET client) {
             std::string body = "{\"ok\":false,\"message\":\"" + jsonEscape(err) + "\"}";
             response = buildHttpResponse(500, "Internal Server Error", "application/json; charset=utf-8", body);
         }
+    } else if (req.method == "POST" && req.path == "/api/print/label-pdf") {
+        std::string printer = extractJsonString(req.body, "printer", cfg.defaultTsplPrinter);
+        if (printer.empty()) printer = cfg.defaultTsplPrinter;
+        std::string title = extractJsonString(req.body, "title", "AlMizan Vector Label");
+        int copies = extractJsonInt(req.body, "copies", 1);
+        int widthMm = extractJsonInt(req.body, "widthMm", 50);
+        int heightMm = extractJsonInt(req.body, "heightMm", 30);
+        int requestedDpi = extractJsonInt(req.body, "dpi", 600);
+        auto pagesB64 = extractJsonStringArray(req.body, "pagesBase64");
+
+        std::string pdfB64 = extractJsonString(req.body, "pdfBase64", "");
+        std::string savedPdfPath;
+        if (!pdfB64.empty()) {
+            auto pdfBytes = base64Decode(pdfB64);
+            if (saveArchivedPdf(title, pdfBytes, savedPdfPath)) {
+                appendLog("VECTOR LABEL PDF ARCHIVED -> " + savedPdfPath);
+            }
+        }
+
+        std::vector<std::vector<uint8_t>> decodedPages;
+        decodedPages.reserve(pagesB64.size());
+        for (const auto& b64 : pagesB64) {
+            auto decoded = base64Decode(b64);
+            if (!decoded.empty()) decodedPages.push_back(std::move(decoded));
+        }
+
+        std::string err;
+        bool ok = printVectorLabelPages(printer, title, decodedPages, widthMm, heightMm, copies, requestedDpi, err);
+        if (ok) {
+            ++g_jobCount;
+            appendLog("VECTOR LABEL PRINT OK [" + std::to_string(widthMm) + "x" + std::to_string(heightMm) + "mm x" + std::to_string(copies) + "] | " + title + " -> " + printer);
+            std::string body = "{\"ok\":true,\"message\":\"تمت طباعة الملصق الحراري (PDF متجهي • " + std::to_string(widthMm) + "×" + std::to_string(heightMm) + " مم) بنجاح ✓\",\"printer\":\"" + jsonEscape(printer) + "\"}";
+            response = buildHttpResponse(200, "OK", "application/json; charset=utf-8", body);
+        } else {
+            appendLog("VECTOR LABEL PRINT FAIL | " + title + " -> " + err);
+            std::string body = "{\"ok\":false,\"message\":\"" + jsonEscape(err) + "\"}";
+            response = buildHttpResponse(500, "Internal Server Error", "application/json; charset=utf-8", body);
+        }
     } else if (req.method == "POST" && req.path == "/api/print/test-a4") {
         std::string requestedPrinter = extractJsonString(req.body, "printer", cfg.defaultA4Printer);
         std::string printer = selectBestA4Printer(
@@ -558,7 +596,7 @@ DWORD WINAPI udpDiscoveryThread(LPVOID) {
             LeaveCriticalSection(&g_lock);
 
             std::ostringstream reply;
-            reply << "{\"app\":\"AlMizanPrintBridge\",\"version\":\"1.5.2\",\"syncHub\":true,"
+            reply << "{\"app\":\"AlMizanPrintBridge\",\"version\":\"1.6.0\",\"syncHub\":true,"
                   << "\"host\":\"" << jsonEscape(getComputerNameUtf8()) << "\","
                   << "\"ip\":\"" << jsonEscape(getLocalLanIpUtf8()) << "\","
                   << "\"port\":" << cfg.port << ","
@@ -842,7 +880,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
     g_mainWnd = CreateWindowExW(
         0,
         wc.lpszClassName,
-        L"جسر طباعة ومزامنة الميزان v1.5.2 — Windows 7 (32-bit) A4 / TSPL / Multi-Admin Sync",
+        L"جسر طباعة ومزامنة الميزان v1.6.0 — Windows 7 (32-bit) A4 / TSPL / Multi-Admin Sync",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
         CW_USEDEFAULT, CW_USEDEFAULT, 592, 488,
         nullptr, nullptr, hInstance, nullptr

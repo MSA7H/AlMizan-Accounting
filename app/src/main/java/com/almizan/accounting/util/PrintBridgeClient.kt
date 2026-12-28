@@ -486,8 +486,129 @@ object PrintBridgeClient {
             if (code !in 200..299 || obj?.get("ok")?.asBoolean != true) {
                 error(obj?.get("message")?.asString ?: "فشلت طباعة ملصق TSPL (HTTP $code)")
             }
-            obj.get("message")?.asString ?: "تمت طباعة ملصق الباركود بنجاح ✓"
+            obj.get("message")?.asString ?: "تمت طباعة ملصق الباركود (TSPL) بنجاح ✓"
         }
+    }
+
+    /**
+     * Prints a Vector PDF thermal barcode label (`PDF متجهي`) via the Windows 7 Bridge using GDI
+     * at exact physical millimeter dimensions (`widthMm × heightMm`) and crisp 600-DPI vector rasterization,
+     * plus optional raw Vector PDF archival (`pdfBase64`) and backwards-compatible fallback.
+     */
+    suspend fun printVectorLabelPdfViaBridge(
+        host: String,
+        port: Int,
+        token: String,
+        printerName: String,
+        title: String,
+        vectorPdfFile: File,
+        widthMm: Int,
+        heightMm: Int,
+        copies: Int = 1,
+        archivePdf: Boolean = true
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanHost = normalizeHost(host)
+            require(cleanHost.isNotBlank()) { "لم يتم ضبط عنوان جسر الطباعة (ويندوز 7) في الإعدادات" }
+            require(vectorPdfFile.exists() && vectorPdfFile.length() > 0L) { "ملف الملصق المتجهي PDF غير موجود" }
+
+            val liveStatus = fetchStatus(cleanHost, port, token, timeoutMs = 2500).getOrNull()
+            val resolvedPrinter = if (liveStatus != null && liveStatus.printers.isNotEmpty()) {
+                selectBestTsplPrinter(printerName, liveStatus.defaultTsplPrinter, liveStatus.printers)
+                    .ifBlank { printerName.trim().ifBlank { liveStatus.defaultTsplPrinter } }
+            } else {
+                printerName.trim()
+            }
+
+            val safeW = widthMm.coerceIn(20, 110)
+            val safeH = heightMm.coerceIn(15, 100)
+            val safeCopies = copies.coerceIn(1, 200)
+            val pagesB64 = renderLabelPdfToBase64PngPages(vectorPdfFile, safeW, safeH, dpi = 600)
+            require(pagesB64.isNotEmpty()) { "تعذر تجهيز صفحة الملصق المتجهي للطباعة" }
+
+            val pdfB64 = if (archivePdf) Base64.encodeToString(vectorPdfFile.readBytes(), Base64.NO_WRAP) else null
+            val sb = StringBuilder(pagesB64.sumOf { it.length + 4 } + (pdfB64?.length ?: 0) + 256)
+            sb.append('{')
+            sb.append("\"printer\":").append(gson.toJson(resolvedPrinter)).append(',')
+            sb.append("\"title\":").append(gson.toJson(title)).append(',')
+            sb.append("\"copies\":").append(safeCopies).append(',')
+            sb.append("\"widthMm\":").append(safeW).append(',')
+            sb.append("\"heightMm\":").append(safeH).append(',')
+            sb.append("\"monochrome\":1,")
+            sb.append("\"dpi\":600,")
+            sb.append("\"pagesBase64\":[")
+            pagesB64.forEachIndexed { idx, p ->
+                if (idx > 0) sb.append(',')
+                sb.append('"').append(p).append('"')
+            }
+            sb.append(']')
+            if (!pdfB64.isNullOrEmpty()) {
+                sb.append(",\"pdfBase64\":\"").append(pdfB64).append('"')
+            }
+            sb.append('}')
+            val jsonPayload = sb.toString()
+
+            var (code, body) = httpRequest(
+                method = "POST",
+                urlStr = "http://$cleanHost:$port/api/print/label-pdf",
+                token = token,
+                jsonBody = jsonPayload,
+                connectTimeoutMs = 6000,
+                readTimeoutMs = 30000
+            )
+            if (code == 404) {
+                // Backwards compatibility if Windows 7 PC is still running pre-v1.6.0 bridge binary
+                val compatJson = buildA4PrintJson(
+                    printer = resolvedPrinter,
+                    title = title,
+                    copies = safeCopies,
+                    monochromeFlag = 0,
+                    dpiField = 0,
+                    pagesBase64 = pagesB64,
+                    pdfBase64 = null
+                )
+                val fallback = sendA4PrintPayload(cleanHost, port, token, compatJson, timeoutMs = 30000)
+                code = fallback.first
+                body = fallback.second
+            }
+            val obj = runCatching { gson.fromJson(body, JsonObject::class.java) }.getOrNull()
+            if (code !in 200..299 || obj?.get("ok")?.asBoolean != true) {
+                error(obj?.get("message")?.asString ?: "فشلت طباعة الملصق المتجهي PDF عبر الجسر (HTTP $code)")
+            }
+            obj.get("message")?.asString ?: "تمت طباعة ملصق الباركود (PDF متجهي • ${safeW}×${safeH} مم) بنجاح ✓"
+        }
+    }
+
+    private fun renderLabelPdfToBase64PngPages(
+        pdfFile: File,
+        widthMm: Int,
+        heightMm: Int,
+        dpi: Int = 600
+    ): List<String> {
+        val result = mutableListOf<String>()
+        val targetW = ((widthMm / 25.4f) * dpi).toInt().coerceIn(300, 2600)
+        val targetH = ((heightMm / 25.4f) * dpi).toInt().coerceIn(200, 2400)
+        ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+            PdfRenderer(fd).use { r ->
+                for (i in 0 until r.pageCount) {
+                    r.openPage(i).use { p ->
+                        val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                        try {
+                            val canvas = Canvas(bmp)
+                            canvas.drawColor(Color.WHITE)
+                            p.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                            optimizeBitmapForLaserMonochrome(bmp)
+                            val baos = ByteArrayOutputStream(65536)
+                            bmp.compress(Bitmap.CompressFormat.PNG, 100, baos)
+                            result.add(Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP))
+                        } finally {
+                            bmp.recycle()
+                        }
+                    }
+                }
+            }
+        }
+        return result
     }
 
     suspend fun printTestA4(host: String, port: Int, token: String, printerName: String): Result<String> = withContext(Dispatchers.IO) {
