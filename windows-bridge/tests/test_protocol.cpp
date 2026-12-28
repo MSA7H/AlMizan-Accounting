@@ -74,6 +74,35 @@ int main() {
     auto snap = hub.loadSnapshot("shop1");
     assert(snap.exists && snap.snapshotId == "snap-100" && snap.snapshotSeq == 2 && snap.backupBase64 == "QkFDS1VQ");
 
-    std::cout << "ALL WINDOWS BRIDGE PROTOCOL & SYNC HUB TESTS PASSED (5/5)!\n";
+    // 6. Smart A4 printer resolution: skip Fax/XPS/Thermal sinks & match USB "(Copy 1)" / "(نسخة 1)" names
+    std::vector<std::string> winPrinters = {
+        "Fax",
+        "Microsoft XPS Document Writer",
+        "Xprinter XP-365B",
+        "HP LaserJet Professional P1102 (Copy 1)"
+    };
+    assert(isVirtualA4Sink("Fax"));
+    assert(isVirtualA4Sink("Microsoft XPS Document Writer"));
+    assert(isThermalLabelPrinter("Xprinter XP-365B"));
+    assert(!isVirtualA4Sink("HP LaserJet Professional P1102 (Copy 1)"));
+    // Even if Windows Default or stale Android setting points to "Fax" or "Xprinter", choose the real A4 laser printer
+    assert(selectBestA4Printer("", "Fax", "Microsoft XPS Document Writer", winPrinters) == "HP LaserJet Professional P1102 (Copy 1)");
+    assert(selectBestA4Printer("Fax", "", "Fax", winPrinters) == "HP LaserJet Professional P1102 (Copy 1)");
+    // Fuzzy match stale USB printer name without "(Copy 1)" suffix
+    assert(selectBestA4Printer("HP LaserJet Professional P1102", "", "", winPrinters) == "HP LaserJet Professional P1102 (Copy 1)");
+
+    std::vector<std::string> arCopyPrinters = {
+        "Fax",
+        "Canon LBP2900 (نسخة 2)"
+    };
+    assert(selectBestA4Printer("Canon LBP2900", "", "Fax", arCopyPrinters) == "Canon LBP2900 (نسخة 2)");
+
+    // 7. Chunked HTTP body decoding
+    std::string chunkedRaw = "7\r\n{\"ok\":t\r\n5;ext=1\r\nrue}\n\r\n0\r\n\r\n";
+    std::string decodedChunked;
+    assert(decodeChunkedHttpBody(chunkedRaw, decodedChunked));
+    assert(decodedChunked == "{\"ok\":true}\n");
+
+    std::cout << "ALL WINDOWS BRIDGE PROTOCOL & SYNC HUB TESTS PASSED (7/7)!\n";
     return 0;
 }

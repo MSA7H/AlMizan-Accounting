@@ -764,13 +764,24 @@ fun SettingsScreen(
                                         bridgePortText = first.port.toString()
                                         if (first.defaultA4Printer.isNotBlank()) defaultA4Printer = first.defaultA4Printer
                                         if (first.defaultTsplPrinter.isNotBlank()) defaultTsplPrinter = first.defaultTsplPrinter
-                                        bridgeStatusText = "تم العثور على الجسر: ${first.hostName} (${first.ip}:${first.port}) ✓"
                                         PrintBridgeClient.fetchStatus(first.ip, first.port, bridgeToken).onSuccess { st ->
                                             remotePrinters = st.printers
-                                            if (st.defaultA4Printer.isNotBlank()) defaultA4Printer = st.defaultA4Printer
-                                            if (st.defaultTsplPrinter.isNotBlank()) defaultTsplPrinter = st.defaultTsplPrinter
+                                            val bestA4 = PrintBridgeClient.selectBestA4Printer(
+                                                defaultA4Printer,
+                                                st.defaultA4Printer.ifBlank { first.defaultA4Printer },
+                                                st.printers
+                                            )
+                                            if (bestA4.isNotBlank()) defaultA4Printer = bestA4
+                                            val bestTspl = PrintBridgeClient.selectBestTsplPrinter(
+                                                defaultTsplPrinter,
+                                                st.defaultTsplPrinter.ifBlank { first.defaultTsplPrinter },
+                                                st.printers
+                                            )
+                                            if (bestTspl.isNotBlank()) defaultTsplPrinter = bestTspl
                                         }
-                                        viewModel.emitMessage("تم اكتشاف جسر ويندوز 7: ${first.ip}:${first.port} ✓")
+                                        viewModel.saveSettings(buildCurrentDraftSettings())
+                                        bridgeStatusText = "متصل وحُفظ تلقائياً: ${first.hostName} (${first.ip}:${first.port}) • طابعة A4: ${defaultA4Printer.ifBlank { "الافتراضية" }} ✓"
+                                        viewModel.emitMessage("تم اكتشاف الجسر وحفظ طابعة A4 تلقائياً ✓")
                                     } else {
                                         bridgeStatusText = "لم يُعثر تلقائياً — أدخل IP الحاسوب يدوياً وتأكد من سماح جدار الحماية"
                                         viewModel.emitMessage("لم يتم العثور على جسر تلقائياً، يمكنك إدخال الـ IP يدوياً")
@@ -794,10 +805,22 @@ fun SettingsScreen(
                                     PrintBridgeClient.fetchStatus(bridgeHost, p, bridgeToken)
                                         .onSuccess { st ->
                                             remotePrinters = st.printers
-                                            if (defaultA4Printer.isBlank() && st.defaultA4Printer.isNotBlank()) defaultA4Printer = st.defaultA4Printer
-                                            if (defaultTsplPrinter.isBlank() && st.defaultTsplPrinter.isNotBlank()) defaultTsplPrinter = st.defaultTsplPrinter
-                                            bridgeStatusText = "متصل بـ ${st.computerName} (${st.printers.size} طابعة) ✓"
-                                            viewModel.emitMessage("تم الاتصال بالجسر وجلب ${st.printers.size} طابعة ✓")
+                                            val bestA4 = PrintBridgeClient.selectBestA4Printer(
+                                                defaultA4Printer,
+                                                st.defaultA4Printer,
+                                                st.printers
+                                            )
+                                            if (bestA4.isNotBlank()) defaultA4Printer = bestA4
+                                            val bestTspl = PrintBridgeClient.selectBestTsplPrinter(
+                                                defaultTsplPrinter,
+                                                st.defaultTsplPrinter,
+                                                st.printers
+                                            )
+                                            if (defaultTsplPrinter.isBlank() && bestTspl.isNotBlank()) defaultTsplPrinter = bestTspl
+                                            viewModel.saveSettings(buildCurrentDraftSettings())
+                                            val verSuffix = if (st.version.isNotBlank()) " v${st.version}" else ""
+                                            bridgeStatusText = "متصل بـ ${st.computerName}$verSuffix (${st.printers.size} طابعة) • A4: ${defaultA4Printer.ifBlank { "الافتراضية" }} ✓"
+                                            viewModel.emitMessage("تم الاتصال بالجسر وتثبيت طابعة A4 (${defaultA4Printer.ifBlank { "الافتراضية" }}) ✓")
                                         }
                                         .onFailure { err ->
                                             bridgeStatusText = err.message ?: "تعذر الاتصال بالجسر"
@@ -856,14 +879,28 @@ fun SettingsScreen(
                             selectedText = defaultA4Printer.ifBlank { "اختر طابعة A4..." },
                             options = remotePrinters,
                             itemLabel = { it },
-                            onSelect = { defaultA4Printer = it }
+                            onSelect = { selected ->
+                                defaultA4Printer = selected
+                                viewModel.saveSettings(buildCurrentDraftSettings())
+                                val p = bridgePortText.toIntOrNull() ?: 9191
+                                scope.launch {
+                                    PrintBridgeClient.saveRemotePrinters(bridgeHost, p, bridgeToken, selected, defaultTsplPrinter)
+                                }
+                            }
                         )
                         DropdownPickerField(
                             label = "طابعة الباركود الحرارية (TSPL)",
                             selectedText = defaultTsplPrinter.ifBlank { "اختر طابعة TSPL..." },
                             options = remotePrinters,
                             itemLabel = { it },
-                            onSelect = { defaultTsplPrinter = it }
+                            onSelect = { selected ->
+                                defaultTsplPrinter = selected
+                                viewModel.saveSettings(buildCurrentDraftSettings())
+                                val p = bridgePortText.toIntOrNull() ?: 9191
+                                scope.launch {
+                                    PrintBridgeClient.saveRemotePrinters(bridgeHost, p, bridgeToken, defaultA4Printer, selected)
+                                }
+                            }
                         )
                     } else {
                         OutlinedTextField(
@@ -895,6 +932,7 @@ fun SettingsScreen(
                             enabled = !bridgeBusy && bridgeHost.isNotBlank(),
                             onClick = {
                                 bridgeBusy = true
+                                viewModel.saveSettings(buildCurrentDraftSettings())
                                 val p = bridgePortText.toIntOrNull() ?: 9191
                                 scope.launch {
                                     PrintBridgeClient.printTestA4(bridgeHost, p, bridgeToken, defaultA4Printer)
@@ -910,6 +948,7 @@ fun SettingsScreen(
                             enabled = !bridgeBusy && bridgeHost.isNotBlank(),
                             onClick = {
                                 bridgeBusy = true
+                                viewModel.saveSettings(buildCurrentDraftSettings())
                                 val p = bridgePortText.toIntOrNull() ?: 9191
                                 scope.launch {
                                     PrintBridgeClient.printTestTspl(bridgeHost, p, bridgeToken, defaultTsplPrinter)
@@ -920,6 +959,30 @@ fun SettingsScreen(
                             },
                             modifier = Modifier.weight(1f)
                         ) { Text("تجربة TSPL") }
+                    }
+
+                    OutlinedButton(
+                        enabled = !bridgeBusy && bridgeHost.isNotBlank(),
+                        onClick = {
+                            bridgeBusy = true
+                            val p = bridgePortText.toIntOrNull() ?: 9191
+                            scope.launch {
+                                PrintBridgeClient.resetRemotePrintQueue(bridgeHost, p, bridgeToken, defaultA4Printer)
+                                    .onSuccess { msg ->
+                                        bridgeStatusText = msg
+                                        viewModel.emitMessage(msg)
+                                    }
+                                    .onFailure { err ->
+                                        viewModel.emitMessage(err.message ?: "تعذر تنظيف طابور الطباعة")
+                                    }
+                                bridgeBusy = false
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("إصلاح وتنشيط طابور الطباعة في ويندوز 7 (حذف المهام العالقة)")
                     }
                 }
             }

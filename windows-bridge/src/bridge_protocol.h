@@ -40,4 +40,14 @@ std::vector<uint8_t> buildTestTsplLabel(
     const std::string& priceText = "15,000 IQD"
 );
 
+bool isVirtualA4Sink(const std::string& printerName);
+bool isThermalLabelPrinter(const std::string& printerName);
+std::string selectBestA4Printer(
+    const std::string& requested,
+    const std::string& bridgeDefault,
+    const std::string& windowsDefault,
+    const std::vector<std::string>& installedPrinters
+);
+bool decodeChunkedHttpBody(const std::string& rawChunked, std::string& outDecoded);
+
 } // namespace almizan

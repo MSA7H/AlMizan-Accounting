@@ -89,7 +89,7 @@ std::string buildStatusJson() {
     LeaveCriticalSection(&g_lock);
 
     std::ostringstream oss;
-    oss << "{\"ok\":true,\"app\":\"AlMizanPrintBridge\",\"version\":\"1.5.0\",\"syncHub\":true,\"os\":\"Windows 32-bit\","
+    oss << "{\"ok\":true,\"app\":\"AlMizanPrintBridge\",\"version\":\"1.5.2\",\"syncHub\":true,\"os\":\"Windows 32-bit\","
         << "\"computerName\":\"" << jsonEscape(pc) << "\","
         << "\"ip\":\"" << jsonEscape(ip) << "\","
         << "\"port\":" << cfg.port << ","
@@ -111,11 +111,27 @@ std::string buildStatusJson() {
 }
 
 bool recvExactOrUntil(SOCKET sock, std::string& buffer, size_t maxBytes) {
-    char tmp[8192];
+    char tmp[65536];
     while (buffer.size() < maxBytes) {
         int r = recv(sock, tmp, static_cast<int>(std::min<size_t>(sizeof(tmp), maxBytes - buffer.size())), 0);
         if (r <= 0) return false;
         buffer.append(tmp, static_cast<size_t>(r));
+    }
+    return true;
+}
+
+bool hasChunkedTerminator(const std::string& s) {
+    if (s.size() >= 5 && s.compare(0, 5, "0\r\n\r\n") == 0) return true;
+    return s.find("\r\n0\r\n\r\n") != std::string::npos;
+}
+
+bool recvChunkedStream(SOCKET sock, std::string& rawChunked, size_t maxBytes) {
+    char tmp[65536];
+    while (!hasChunkedTerminator(rawChunked)) {
+        if (rawChunked.size() > maxBytes) return false;
+        int r = recv(sock, tmp, sizeof(tmp), 0);
+        if (r <= 0) return false;
+        rawChunked.append(tmp, static_cast<size_t>(r));
     }
     return true;
 }
@@ -130,12 +146,12 @@ void sendAll(SOCKET sock, const std::string& data) {
 }
 
 void handleHttpClient(SOCKET client) {
-    DWORD timeoutMs = 20000;
+    DWORD timeoutMs = 90000;
     setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
     setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
 
     std::string raw;
-    char tmp[4096];
+    char tmp[8192];
     size_t hdrEnd = std::string::npos;
     while (hdrEnd == std::string::npos && raw.size() < 65536) {
         int r = recv(client, tmp, sizeof(tmp), 0);
@@ -168,12 +184,36 @@ void handleHttpClient(SOCKET client) {
         return;
     }
 
-    req.body = raw.substr(hdrEnd + 4);
-    if (req.body.size() < contentLength) {
-        recvExactOrUntil(client, req.body, contentLength);
+    bool isChunked = false;
+    auto teIt = req.headers.find("transfer-encoding");
+    if (teIt != req.headers.end()) {
+        std::string teLow = teIt->second;
+        std::transform(teLow.begin(), teLow.end(), teLow.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        isChunked = (teLow.find("chunked") != std::string::npos);
     }
-    if (req.body.size() > contentLength) {
-        req.body.resize(contentLength);
+
+    if (isChunked) {
+        std::string rawChunked = raw.substr(hdrEnd + 4);
+        if (!recvChunkedStream(client, rawChunked, MAX_BODY_BYTES) || !decodeChunkedHttpBody(rawChunked, req.body)) {
+            appendLog("HTTP ERROR: Incomplete or malformed chunked transfer for " + req.path);
+            sendAll(client, buildHttpResponse(400, "Bad Request", "application/json; charset=utf-8", "{\"ok\":false,\"message\":\"انقطع اتصال الواي فاي قبل اكتمال إرسال الفاتورة — أعد المحاولة\"}"));
+            closesocket(client);
+            return;
+        }
+    } else {
+        req.body = raw.substr(hdrEnd + 4);
+        if (req.body.size() < contentLength) {
+            req.body.reserve(contentLength);
+            if (!recvExactOrUntil(client, req.body, contentLength) || req.body.size() < contentLength) {
+                appendLog("HTTP ERROR: Incomplete body " + std::to_string(req.body.size()) + "/" + std::to_string(contentLength) + " bytes for " + req.path);
+                sendAll(client, buildHttpResponse(400, "Bad Request", "application/json; charset=utf-8", "{\"ok\":false,\"message\":\"انقطع اتصال الواي فاي قبل اكتمال إرسال الفاتورة — أعد المحاولة\"}"));
+                closesocket(client);
+                return;
+            }
+        }
+        if (req.body.size() > contentLength) {
+            req.body.resize(contentLength);
+        }
     }
 
     // Handle CORS preflight
@@ -221,8 +261,13 @@ void handleHttpClient(SOCKET client) {
         appendLog("Config updated | A4: " + a4 + " | TSPL: " + tspl);
         response = buildHttpResponse(200, "OK", "application/json; charset=utf-8", "{\"ok\":true,\"message\":\"تم حفظ إعدادات الطابعات بنجاح\"}");
     } else if (req.method == "POST" && (req.path == "/api/print/a4-images" || req.path == "/api/print/a4-pdf")) {
-        std::string printer = extractJsonString(req.body, "printer", cfg.defaultA4Printer);
-        if (printer.empty()) printer = cfg.defaultA4Printer;
+        std::string requestedPrinter = extractJsonString(req.body, "printer", cfg.defaultA4Printer);
+        std::string printer = selectBestA4Printer(
+            requestedPrinter,
+            cfg.defaultA4Printer,
+            getDefaultWindowsPrinter(),
+            listWindowsPrinters()
+        );
         std::string title = extractJsonString(req.body, "title", "AlMizan A4 Invoice");
         int copies = extractJsonInt(req.body, "copies", 1);
         bool monochrome = extractJsonInt(req.body, "monochrome", 1) != 0;
@@ -242,34 +287,51 @@ void handleHttpClient(SOCKET client) {
         std::vector<std::vector<uint8_t>> decodedPages;
         decodedPages.reserve(pagesB64.size());
         for (const auto& b64 : pagesB64) {
-            decodedPages.push_back(base64Decode(b64));
+            auto decoded = base64Decode(b64);
+            if (!decoded.empty()) {
+                decodedPages.push_back(std::move(decoded));
+            }
         }
 
         std::string err;
         bool ok = false;
         if (!decodedPages.empty()) {
             ok = printA4PngPages(printer, title, decodedPages, copies, monochrome, requestedDpi, err);
-        } else if (!savedPdfPath.empty()) {
+        } else if (!savedPdfPath.empty() && req.body.find("\"pagesBase64\"") == std::string::npos) {
             std::wstring pdfW = utf8ToWide(savedPdfPath);
             std::wstring prnW = L"\"" + utf8ToWide(printer) + L"\"";
             HINSTANCE res = ShellExecuteW(nullptr, L"printto", pdfW.c_str(), prnW.c_str(), nullptr, SW_HIDE);
             ok = reinterpret_cast<intptr_t>(res) > 32;
-            if (!ok) err = "فشلت طباعة PDF المباشرة عبر ويندوز (تأكد من وجود قارئ PDF أو أرسل صفحات 600 DPI)";
+            if (!ok) err = "فشلت طباعة PDF المباشرة عبر ويندوز (يرجى الإرسال عبر محرك الصفحات المباشر)";
         } else {
-            err = "لا توجد صفحات أو ملف PDF للطباعة";
+            err = "لم تصل بيانات صفحات الفاتورة كاملة إلى الجسر — تحقق من اتصال الشبكة وأعد المحاولة";
         }
 
         if (ok) {
             ++g_jobCount;
-            std::string modeTag = (monochrome ? "B&W " : "COLOR ") + std::to_string(requestedDpi) + "DPI";
+            std::string dpiTag = (requestedDpi > 0 ? std::to_string(requestedDpi) + "DPI" : "NATIVE-DPI");
+            std::string modeTag = std::string(monochrome ? "B&W " : "COLOR ") + dpiTag;
             appendLog("A4 PRINT OK [" + modeTag + "] | " + title + " | " + std::to_string(std::max<size_t>(1, decodedPages.size())) + " page(s) -> " + printer);
-            std::string body = "{\"ok\":true,\"message\":\"تمت طباعة مستند A4 (" + std::string(monochrome ? "أبيض وأسود" : "ملون") + " • " + std::to_string(requestedDpi) + " DPI) بنجاح\",\"pages\":" + std::to_string(decodedPages.size()) + ",\"printer\":\"" + jsonEscape(printer) + "\"}";
+            std::string body = "{\"ok\":true,\"message\":\"تمت طباعة فاتورة A4 على (" + jsonEscape(printer) + ") بنجاح\",\"pages\":" + std::to_string(decodedPages.size()) + ",\"printer\":\"" + jsonEscape(printer) + "\"}";
             response = buildHttpResponse(200, "OK", "application/json; charset=utf-8", body);
         } else {
             appendLog("A4 PRINT FAIL | " + title + " -> " + err);
-            std::string body = "{\"ok\":false,\"message\":\"" + jsonEscape(err) + "\"}";
+            std::string body = "{\"ok\":false,\"message\":\"" + jsonEscape(err) + "\",\"printer\":\"" + jsonEscape(printer) + "\"}";
             response = buildHttpResponse(500, "Internal Server Error", "application/json; charset=utf-8", body);
         }
+    } else if (req.method == "POST" && req.path == "/api/print/reset-queue") {
+        std::string requestedPrinter = extractJsonString(req.body, "printer", cfg.defaultA4Printer);
+        std::string printer = selectBestA4Printer(
+            requestedPrinter,
+            cfg.defaultA4Printer,
+            getDefaultWindowsPrinter(),
+            listWindowsPrinters()
+        );
+        std::string msg;
+        bool ok = resetPrinterQueue(printer, msg);
+        appendLog(std::string(ok ? "QUEUE RESET OK | " : "QUEUE RESET FAIL | ") + msg);
+        std::string body = "{\"ok\":" + std::string(ok ? "true" : "false") + ",\"message\":\"" + jsonEscape(msg) + "\",\"printer\":\"" + jsonEscape(printer) + "\"}";
+        response = buildHttpResponse(ok ? 200 : 500, ok ? "OK" : "Internal Server Error", "application/json; charset=utf-8", body);
     } else if (req.method == "POST" && req.path == "/api/print/tspl-raw") {
         std::string printer = extractJsonString(req.body, "printer", cfg.defaultTsplPrinter);
         if (printer.empty()) printer = cfg.defaultTsplPrinter;
@@ -290,15 +352,20 @@ void handleHttpClient(SOCKET client) {
             response = buildHttpResponse(500, "Internal Server Error", "application/json; charset=utf-8", body);
         }
     } else if (req.method == "POST" && req.path == "/api/print/test-a4") {
-        std::string printer = extractJsonString(req.body, "printer", cfg.defaultA4Printer);
-        if (printer.empty()) printer = cfg.defaultA4Printer;
+        std::string requestedPrinter = extractJsonString(req.body, "printer", cfg.defaultA4Printer);
+        std::string printer = selectBestA4Printer(
+            requestedPrinter,
+            cfg.defaultA4Printer,
+            getDefaultWindowsPrinter(),
+            listWindowsPrinters()
+        );
         std::string url = "http://" + getLocalLanIpUtf8() + ":" + std::to_string(cfg.port);
         std::string err;
         bool ok = printTestA4Page(printer, url, err);
         if (ok) {
             ++g_jobCount;
             appendLog("TEST A4 OK -> " + printer);
-            response = buildHttpResponse(200, "OK", "application/json; charset=utf-8", "{\"ok\":true,\"message\":\"تم إرسال صفحة الاختبار A4 بنجاح\"}");
+            response = buildHttpResponse(200, "OK", "application/json; charset=utf-8", "{\"ok\":true,\"message\":\"تم إرسال صفحة الاختبار A4 إلى (" + jsonEscape(printer) + ") بنجاح\"}");
         } else {
             appendLog("TEST A4 FAIL -> " + err);
             response = buildHttpResponse(500, "Internal Server Error", "application/json; charset=utf-8", "{\"ok\":false,\"message\":\"" + jsonEscape(err) + "\"}");
@@ -491,7 +558,7 @@ DWORD WINAPI udpDiscoveryThread(LPVOID) {
             LeaveCriticalSection(&g_lock);
 
             std::ostringstream reply;
-            reply << "{\"app\":\"AlMizanPrintBridge\",\"version\":\"1.5.0\",\"syncHub\":true,"
+            reply << "{\"app\":\"AlMizanPrintBridge\",\"version\":\"1.5.2\",\"syncHub\":true,"
                   << "\"host\":\"" << jsonEscape(getComputerNameUtf8()) << "\","
                   << "\"ip\":\"" << jsonEscape(getLocalLanIpUtf8()) << "\","
                   << "\"port\":" << cfg.port << ","
@@ -518,13 +585,14 @@ void populatePrintersUi(HWND hwnd) {
     std::string selTspl = g_cfg.defaultTsplPrinter;
     LeaveCriticalSection(&g_lock);
 
+    std::string bestA4 = selectBestA4Printer(selA4, selA4, getDefaultWindowsPrinter(), printers);
     int a4Idx = 0;
     int tsplIdx = 0;
     for (size_t i = 0; i < printers.size(); ++i) {
         std::wstring wp = utf8ToWide(printers[i]);
         SendMessageW(cbA4, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(wp.c_str()));
         SendMessageW(cbTspl, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(wp.c_str()));
-        if (printers[i] == selA4) a4Idx = static_cast<int>(i);
+        if (printers[i] == bestA4) a4Idx = static_cast<int>(i);
         if (printers[i] == selTspl) tsplIdx = static_cast<int>(i);
     }
     if (!printers.empty()) {
@@ -774,7 +842,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
     g_mainWnd = CreateWindowExW(
         0,
         wc.lpszClassName,
-        L"جسر طباعة ومزامنة الميزان v1.5 — Windows 7 (32-bit) A4 / TSPL / Multi-Admin Sync",
+        L"جسر طباعة ومزامنة الميزان v1.5.2 — Windows 7 (32-bit) A4 / TSPL / Multi-Admin Sync",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
         CW_USEDEFAULT, CW_USEDEFAULT, 592, 488,
         nullptr, nullptr, hInstance, nullptr

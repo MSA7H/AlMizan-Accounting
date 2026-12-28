@@ -384,8 +384,8 @@ private fun MoreHubScreen(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
                 ) {
                     Column(modifier = Modifier.fillMaxWidth().padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("نظام الميزان للمحاسبة المتكامل v1.5.1", fontWeight = FontWeight.Bold, color = EmeraldPrimary)
-                        Text("تعدد الأدمنية • مزامنة فورية • إضافة عميل من الفاتورة • واتساب بزنس • اسم البائع • 600 DPI", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("نظام الميزان للمحاسبة المتكامل v1.5.2", fontWeight = FontWeight.Bold, color = EmeraldPrimary)
+                        Text("تعدد الأدمنية • مزامنة فورية • محرك طباعة ويندوز 7 GDI المطور • واتساب بزنس • 600 DPI", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }

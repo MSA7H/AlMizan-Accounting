@@ -454,7 +454,7 @@ class AccountingViewModel(private val repo: AccountingRepository) : ViewModel() 
                 syncShopCode = cfg.shop,
                 bridgeHost = cfg.host.ifBlank { current.bridgeHost },
                 bridgePort = if (cfg.port in 1024..65535) cfg.port else current.bridgePort,
-                bridgeToken = cfg.token,
+                bridgeToken = cfg.token.ifBlank { current.bridgeToken },
                 syncCloudUrl = cfg.cloudUrl,
                 syncApiKey = cfg.apiKey,
                 defaultA4Printer = cfg.a4Printer.ifBlank { current.defaultA4Printer },

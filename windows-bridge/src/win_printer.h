@@ -56,4 +56,9 @@ bool printTestA4Page(
     std::string& outError
 );
 
+bool resetPrinterQueue(
+    const std::string& printerNameUtf8,
+    std::string& outMessage
+);
+
 } // namespace almizan

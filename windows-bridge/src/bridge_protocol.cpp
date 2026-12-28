@@ -318,4 +318,163 @@ std::vector<uint8_t> buildTestTsplLabel(
     return std::vector<uint8_t>(s.begin(), s.end());
 }
 
+static std::string toLowerTrimmed(const std::string& s) {
+    size_t first = s.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return "";
+    size_t last = s.find_last_not_of(" \t\r\n");
+    std::string sub = s.substr(first, last - first + 1);
+    std::transform(sub.begin(), sub.end(), sub.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return sub;
+}
+
+bool isVirtualA4Sink(const std::string& printerName) {
+    std::string low = toLowerTrimmed(printerName);
+    if (low.empty()) return false;
+    return low == "fax" ||
+           low.find("xps document writer") != std::string::npos ||
+           low.find("onenote") != std::string::npos ||
+           low.find("microsoft shared fax") != std::string::npos;
+}
+
+bool isThermalLabelPrinter(const std::string& printerName) {
+    std::string low = toLowerTrimmed(printerName);
+    if (low.empty()) return false;
+    return low.find("xprinter") != std::string::npos ||
+           low.find("tsc") != std::string::npos ||
+           low.find("barcode") != std::string::npos ||
+           low.find("label") != std::string::npos ||
+           low.find("gp-") != std::string::npos ||
+           low.find("xp-") != std::string::npos ||
+           low.find("rongta") != std::string::npos ||
+           low.find("zjiang") != std::string::npos ||
+           low.find("pos-58") != std::string::npos ||
+           low.find("pos-80") != std::string::npos ||
+           low.find("pos58") != std::string::npos ||
+           low.find("pos80") != std::string::npos;
+}
+
+static std::string stripCopySuffix(const std::string& lowName) {
+    size_t paren = lowName.rfind('(');
+    if (paren != std::string::npos && paren > 2) {
+        std::string tail = lowName.substr(paren);
+        if (tail.find("copy") != std::string::npos || tail.find("\xd9\x86\xd8\xb3\xd8\xae") != std::string::npos) {
+            return toLowerTrimmed(lowName.substr(0, paren));
+        }
+    }
+    return lowName;
+}
+
+static std::string matchInstalledPrinter(const std::string& candidate, const std::vector<std::string>& installed) {
+    std::string lowCand = toLowerTrimmed(candidate);
+    if (lowCand.empty()) return "";
+
+    // 1. Exact string match
+    for (const auto& p : installed) {
+        if (p == candidate) return p;
+    }
+    // 2. Case-insensitive trimmed match
+    for (const auto& p : installed) {
+        if (toLowerTrimmed(p) == lowCand) return p;
+    }
+    // 3. Base-name match ignoring Windows USB "(Copy 1)" / "(نسخة 1)" suffixes
+    std::string baseCand = stripCopySuffix(lowCand);
+    for (const auto& p : installed) {
+        std::string baseInst = stripCopySuffix(toLowerTrimmed(p));
+        if (!baseCand.empty() && baseCand == baseInst) return p;
+    }
+    // 4. Substring match (e.g. "HP LaserJet P1102" vs "HP LaserJet Professional P1102")
+    for (const auto& p : installed) {
+        std::string lowInst = toLowerTrimmed(p);
+        if (baseCand.size() >= 5 && (lowInst.find(baseCand) != std::string::npos || baseCand.find(lowInst) != std::string::npos)) {
+            return p;
+        }
+    }
+    return "";
+}
+
+std::string selectBestA4Printer(
+    const std::string& requested,
+    const std::string& bridgeDefault,
+    const std::string& windowsDefault,
+    const std::vector<std::string>& installedPrinters
+) {
+    if (installedPrinters.empty()) {
+        if (!requested.empty()) return requested;
+        if (!bridgeDefault.empty()) return bridgeDefault;
+        return windowsDefault;
+    }
+
+    // Find first real physical A4 printer (not Fax/XPS/OneNote and not Thermal Barcode)
+    std::string firstPhysicalA4;
+    for (const auto& p : installedPrinters) {
+        if (!isVirtualA4Sink(p) && !isThermalLabelPrinter(p)) {
+            firstPhysicalA4 = p;
+            break;
+        }
+    }
+
+    // 1. Try explicit requested printer from Android if installed (and not accidentally Fax/XPS when a real A4 printer exists)
+    std::string matchedReq = matchInstalledPrinter(requested, installedPrinters);
+    if (!matchedReq.empty()) {
+        if (!firstPhysicalA4.empty() && (isVirtualA4Sink(matchedReq) || isThermalLabelPrinter(matchedReq))) {
+            return firstPhysicalA4;
+        }
+        return matchedReq;
+    }
+
+    // 2. Try Bridge saved default A4 printer
+    std::string matchedBridge = matchInstalledPrinter(bridgeDefault, installedPrinters);
+    if (!matchedBridge.empty()) {
+        if (!firstPhysicalA4.empty() && (isVirtualA4Sink(matchedBridge) || isThermalLabelPrinter(matchedBridge))) {
+            return firstPhysicalA4;
+        }
+        return matchedBridge;
+    }
+
+    // 3. Try Windows Default Printer
+    std::string matchedWin = matchInstalledPrinter(windowsDefault, installedPrinters);
+    if (!matchedWin.empty()) {
+        if (!firstPhysicalA4.empty() && (isVirtualA4Sink(matchedWin) || isThermalLabelPrinter(matchedWin))) {
+            return firstPhysicalA4;
+        }
+        return matchedWin;
+    }
+
+    // 4. First physical A4 printer, or any non-virtual printer, or first installed
+    if (!firstPhysicalA4.empty()) return firstPhysicalA4;
+    for (const auto& p : installedPrinters) {
+        if (!isVirtualA4Sink(p)) return p;
+    }
+    return installedPrinters.front();
+}
+
+bool decodeChunkedHttpBody(const std::string& rawChunked, std::string& outDecoded) {
+    outDecoded.clear();
+    size_t pos = 0;
+    while (pos < rawChunked.size()) {
+        size_t lineEnd = rawChunked.find("\r\n", pos);
+        if (lineEnd == std::string::npos) return false;
+        std::string sizeLine = rawChunked.substr(pos, lineEnd - pos);
+        size_t semi = sizeLine.find(';');
+        if (semi != std::string::npos) sizeLine = sizeLine.substr(0, semi);
+        size_t chunkLen = 0;
+        try {
+            chunkLen = static_cast<size_t>(std::stoull(sizeLine, nullptr, 16));
+        } catch (...) {
+            return false;
+        }
+        pos = lineEnd + 2;
+        if (chunkLen == 0) {
+            return true;
+        }
+        if (pos + chunkLen > rawChunked.size()) return false;
+        outDecoded.append(rawChunked, pos, chunkLen);
+        pos += chunkLen;
+        if (pos + 2 <= rawChunked.size() && rawChunked[pos] == '\r' && rawChunked[pos + 1] == '\n') {
+            pos += 2;
+        }
+    }
+    return false;
+}
+
 } // namespace almizan
