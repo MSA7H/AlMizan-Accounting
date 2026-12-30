@@ -76,6 +76,7 @@ class AccountingRepository(
                 settingsDao.insertAllUsers(DatabaseSeeder.defaultUsers())
             }
         }
+        purgeLegacyDemoDataIfPresent()
     }
 
     suspend fun getSettings(): CompanySettingsEntity {
@@ -1711,7 +1712,7 @@ class AccountingRepository(
         }
     }
 
-    // --- Demo Data & Factory Reset ---
+    // --- Factory Reset & Legacy Demo Data Cleanup ---
     suspend fun resetAllTransactionsAndData(): Result<Unit> = runCatching {
         db.withTransaction {
             journalDao.deleteAllLines()
@@ -1730,256 +1731,42 @@ class AccountingRepository(
         }
     }
 
-    suspend fun loadDemoData(): Result<Unit> = runCatching {
-        resetAllTransactionsAndData().getOrThrow()
-        ensureInitialized()
-        val now = System.currentTimeMillis()
-        val day = 86_400_000L
-
-        val cashIqd = requireAccount(SystemAccountCode.CASH_IQD)
-        val cashUsd = requireAccount(SystemAccountCode.CASH_USD)
-        val bankAcc = requireAccount(SystemAccountCode.BANK)
-        val capitalAcc = requireAccount(SystemAccountCode.OWNERS_CAPITAL)
-        val arAcc = requireAccount(SystemAccountCode.ACCOUNTS_RECEIVABLE)
-        val apAcc = requireAccount(SystemAccountCode.ACCOUNTS_PAYABLE)
-        val rentAcc = requireAccount(SystemAccountCode.RENT_EXPENSE)
-        val salaryAcc = requireAccount(SystemAccountCode.SALARIES_EXPENSE)
-        val utilAcc = requireAccount(SystemAccountCode.UTILITIES_EXPENSE)
-
-        // 1. Opening Capital Injection (35,000,000 IQD Cash + 15,000,000 IQD Bank + $5,000 USD Cash = 7,500,000 IQD)
-        postManualJournalEntry(
-            dateMillis = now - 45 * day,
-            description = "قيد إيداع رأس المال الافتتاحي للشركة",
-            currency = "IQD",
-            exchangeRate = 1500.0,
-            createdBy = "المدير العام",
-            lines = listOf(
-                JournalLineDraft(accountId = cashIqd.id, debit = 35_000_000.0, foreignAmount = 35_000_000.0, currency = "IQD", memo = "رأس مال نقدي بالدينار"),
-                JournalLineDraft(accountId = bankAcc.id, debit = 15_000_000.0, foreignAmount = 15_000_000.0, currency = "IQD", memo = "إيداع مصرفي"),
-                JournalLineDraft(accountId = cashUsd.id, debit = 7_500_000.0, foreignAmount = 5000.0, currency = "USD", memo = "رأس مال 5,000 دولار"),
-                JournalLineDraft(accountId = capitalAcc.id, credit = 57_500_000.0, foreignAmount = 57_500_000.0, currency = "IQD", memo = "رأس المال المدفوع")
-            ),
-            fromSync = true
-        ).getOrThrow()
-
-        // 2. Contacts (Customers, Suppliers & Importers)
-        val cust1 = saveContact(ContactEntity(name = "شركة النور التجارية", type = ContactType.CUSTOMER, phone = "07701234567", address = "بغداد - الكرادة", creditLimit = 10_000_000.0), fromSync = true).getOrThrow()
-        val cust2 = saveContact(ContactEntity(name = "مكتب الرشيد للإلكترونيات", type = ContactType.CUSTOMER, phone = "07809876543", address = "بغداد - شارع الصناعة", creditLimit = 8_000_000.0), fromSync = true).getOrThrow()
-        val cust3 = saveContact(ContactEntity(name = "مجمع البصرة الحديث", type = ContactType.CUSTOMER, phone = "07714455667", address = "البصرة - العشار", creditLimit = 15_000_000.0), fromSync = true).getOrThrow()
-        val sup1 = saveContact(ContactEntity(name = "شركة الرافدين للاستيراد", type = ContactType.IMPORTER, phone = "07705551122", address = "بغداد - جميلة / دبي"), fromSync = true).getOrThrow()
-        val imp2 = saveContact(ContactEntity(name = "مؤسسة الخليج للاستيراد المباشر", type = ContactType.IMPORTER, phone = "07719998877", address = "الصين - غوانزو / البصرة"), fromSync = true).getOrThrow()
-        val sup2 = saveContact(ContactEntity(name = "مجموعة دجلة للتجهيزات", type = ContactType.SUPPLIER, phone = "07902223344", address = "أربيل - شارع 100"), fromSync = true).getOrThrow()
-
-        // Ensure demo Telegram QR is visible if blank
-        val currentSettings = getSettings()
-        if (currentSettings.qrChannelUrl.isBlank()) {
-            settingsDao.upsert(currentSettings.copy(qrChannelLabel = "قناة التلغرام", qrChannelUrl = "https://t.me/AlMizanStore", showQrOnInvoices = true))
+    /**
+     * Automatically cleans up previously-seeded legacy demo products, customers, suppliers, and
+     * importers while strictly preserving all user-created records and settings.
+     */
+    private suspend fun purgeLegacyDemoDataIfPresent() {
+        val products = productDao.getAll()
+        val contacts = contactDao.getAll()
+        if (products.none(LegacyDemoDataMatcher::isDemoProduct) &&
+            contacts.none(LegacyDemoDataMatcher::isDemoContact)
+        ) {
+            return
         }
 
-        // 3. Products with Importer, Cost (السعر علينا), Wholesale (جملة), and Retail (مفرد)
-        val p1 = productDao.insert(ProductEntity(sku = "ALM-000101", name = "لابتوب Dell Latitude 15", category = "حواسيب", unit = "جهاز", purchasePrice = 750_000.0, wholesalePrice = 860_000.0, salePrice = 950_000.0, importerId = sup1, importerName = "شركة الرافدين للاستيراد", importCostUsd = 500.0, stockQuantity = 0.0, minStockLevel = 4.0))
-        val p2 = productDao.insert(ProductEntity(sku = "ALM-000102", name = "طابعة ليزرية HP Pro", category = "طابعات", unit = "قطعة", purchasePrice = 240_000.0, wholesalePrice = 290_000.0, salePrice = 325_000.0, importerId = sup1, importerName = "شركة الرافدين للاستيراد", importCostUsd = 160.0, stockQuantity = 0.0, minStockLevel = 5.0))
-        val p3 = productDao.insert(ProductEntity(sku = "ALM-000103", name = "شاشة Samsung 27 بوصة", category = "شاشات", unit = "قطعة", purchasePrice = 210_000.0, wholesalePrice = 250_000.0, salePrice = 285_000.0, importerId = imp2, importerName = "مؤسسة الخليج للاستيراد المباشر", importCostUsd = 140.0, stockQuantity = 0.0, minStockLevel = 5.0))
-        val p4 = productDao.insert(ProductEntity(sku = "ALM-000104", name = "جهاز UPS حماية 1500VA", category = "طاقة", unit = "قطعة", purchasePrice = 95_000.0, wholesalePrice = 115_000.0, salePrice = 135_000.0, importerId = sup2, importerName = "مجموعة دجلة للتجهيزات", importCostUsd = 63.33, stockQuantity = 0.0, minStockLevel = 8.0))
-        val p5 = productDao.insert(ProductEntity(sku = "ALM-000105", name = "لوحة مفاتيح وماوس لاسلكي", category = "ملحقات", unit = "طقم", purchasePrice = 28_000.0, wholesalePrice = 36_000.0, salePrice = 45_000.0, importerId = imp2, importerName = "مؤسسة الخليج للاستيراد المباشر", importCostUsd = 18.67, stockQuantity = 0.0, minStockLevel = 10.0))
+        val invoices = invoiceDao.getAll()
+        val vouchers = voucherDao.getAll()
+        val entries = journalDao.getAllEntries()
 
-        // 4. Purchase Invoices
-        createInvoice(
-            type = InvoiceType.PURCHASE,
-            contactId = sup1,
-            contactName = "شركة الرافدين للاستيراد",
-            dateMillis = now - 38 * day,
-            dueDateMillis = now - 8 * day,
-            currency = "IQD",
-            exchangeRate = 1500.0,
-            items = listOf(
-                InvoiceDraftItem(p1, "لابتوب Dell Latitude 15", "جهاز", 15.0, 750_000.0, 750_000.0),
-                InvoiceDraftItem(p2, "طابعة ليزرية HP Pro", "قطعة", 18.0, 240_000.0, 240_000.0),
-                InvoiceDraftItem(p3, "شاشة Samsung 27 بوصة", "قطعة", 20.0, 210_000.0, 210_000.0)
-            ),
-            discountAmount = 270_000.0,
-            taxRatePercent = 0.0,
-            paidAmount = 14_000_000.0,
-            paymentAccountId = bankAcc.id,
-            notes = "توريد دفعة الأجهزة الأساسية",
-            createdBy = "المدير العام",
-            fromSync = true
-        ).getOrThrow()
+        if (LegacyDemoDataMatcher.isPureLegacyDemoDataset(products, contacts, invoices, vouchers, entries)) {
+            resetAllTransactionsAndData()
+            val currentSettings = settingsDao.getSettings()
+            if (currentSettings != null && currentSettings.qrChannelUrl == LegacyDemoDataMatcher.LEGACY_DEMO_TELEGRAM_URL) {
+                settingsDao.upsert(currentSettings.copy(qrChannelUrl = ""))
+            }
+            return
+        }
 
-        createInvoice(
-            type = InvoiceType.PURCHASE,
-            contactId = sup2,
-            contactName = "مجموعة دجلة للتجهيزات",
-            dateMillis = now - 30 * day,
-            dueDateMillis = now + 15 * day,
-            currency = "USD",
-            exchangeRate = 1500.0,
-            items = listOf(
-                InvoiceDraftItem(p4, "جهاز UPS حماية 1500VA", "قطعة", 25.0, 63.33, 95_000.0),
-                InvoiceDraftItem(p5, "لوحة مفاتيح وماوس لاسلكي", "طقم", 40.0, 18.67, 28_000.0)
-            ),
-            discountAmount = 0.0,
-            taxRatePercent = 0.0,
-            paidAmount = 1500.0,
-            paymentAccountId = cashUsd.id,
-            notes = "شراء بالدولار الأمريكي",
-            createdBy = "المدير العام",
-            fromSync = true
-        ).getOrThrow()
-
-        // 5. Sales Invoices (Cash, Partial with Installments, USD Sale)
-        createInvoice(
-            type = InvoiceType.SALE,
-            contactId = cust1,
-            contactName = "شركة النور التجارية",
-            dateMillis = now - 25 * day,
-            dueDateMillis = now - 5 * day,
-            currency = "IQD",
-            exchangeRate = 1500.0,
-            items = listOf(
-                InvoiceDraftItem(p1, "لابتوب Dell Latitude 15", "جهاز", 6.0, 950_000.0, 750_000.0),
-                InvoiceDraftItem(p3, "شاشة Samsung 27 بوصة", "قطعة", 8.0, 285_000.0, 210_000.0)
-            ),
-            discountAmount = 180_000.0,
-            taxRatePercent = 0.0,
-            paidAmount = 4_800_000.0,
-            paymentAccountId = cashIqd.id,
-            notes = "تجهيز مكاتب الفرع الجديد - تقسيط المتبقي",
-            installmentCount = 3,
-            installmentIntervalDays = 15,
-            createdBy = "المدير العام",
-            fromSync = true
-        ).getOrThrow()
-
-        createInvoice(
-            type = InvoiceType.SALE,
-            contactId = cust2,
-            contactName = "مكتب الرشيد للإلكترونيات",
-            dateMillis = now - 16 * day,
-            dueDateMillis = now + 10 * day,
-            currency = "IQD",
-            exchangeRate = 1500.0,
-            items = listOf(
-                InvoiceDraftItem(p2, "طابعة ليزرية HP Pro", "قطعة", 14.0, 325_000.0, 240_000.0),
-                InvoiceDraftItem(p5, "لوحة مفاتيح وماوس لاسلكي", "طقم", 25.0, 45_000.0, 28_000.0)
-            ),
-            discountAmount = 75_000.0,
-            taxRatePercent = 0.0,
-            paidAmount = 5_600_000.0,
-            paymentAccountId = cashIqd.id,
-            notes = "بيع نقدي كامل",
-            createdBy = "المدير العام",
-            fromSync = true
-        ).getOrThrow()
-
-        createInvoice(
-            type = InvoiceType.SALE,
-            contactId = cust3,
-            contactName = "مجمع البصرة الحديث",
-            dateMillis = now - 6 * day,
-            dueDateMillis = now + 20 * day,
-            currency = "USD",
-            exchangeRate = 1500.0,
-            items = listOf(
-                InvoiceDraftItem(p1, "لابتوب Dell Latitude 15", "جهاز", 6.0, 640.0, 750_000.0),
-                InvoiceDraftItem(p4, "جهاز UPS حماية 1500VA", "قطعة", 19.0, 92.0, 95_000.0)
-            ),
-            discountAmount = 88.0,
-            taxRatePercent = 0.0,
-            paidAmount = 3000.0,
-            paymentAccountId = cashUsd.id,
-            notes = "فاتورة بيع بالدولار - الباقي على دفعتين",
-            installmentCount = 2,
-            installmentIntervalDays = 20,
-            createdBy = "المدير العام",
-            fromSync = true
-        ).getOrThrow()
-
-        // 6. Operating Expenses & Supplier/Customer Vouchers
-        createVoucher(
-            type = VoucherType.EXPENSE,
-            dateMillis = now - 20 * day,
-            contactId = null,
-            contactName = "إيجار المعرض",
-            invoiceId = null,
-            installmentId = null,
-            cashAccountId = cashIqd.id,
-            counterAccountId = rentAcc.id,
-            amount = 1_200_000.0,
-            currency = "IQD",
-            exchangeRate = 1500.0,
-            description = "إيجار المعرض والمخزن الشهري",
-            createdBy = "المحاسب الرئيسي",
-            fromSync = true
-        ).getOrThrow()
-
-        createVoucher(
-            type = VoucherType.EXPENSE,
-            dateMillis = now - 10 * day,
-            contactId = null,
-            contactName = "رواتب الموظفين",
-            invoiceId = null,
-            installmentId = null,
-            cashAccountId = bankAcc.id,
-            counterAccountId = salaryAcc.id,
-            amount = 2_100_000.0,
-            currency = "IQD",
-            exchangeRate = 1500.0,
-            description = "رواتب كادر المبيعات والمحاسبة",
-            createdBy = "المحاسب الرئيسي",
-            fromSync = true
-        ).getOrThrow()
-
-        createVoucher(
-            type = VoucherType.EXPENSE,
-            dateMillis = now - 4 * day,
-            contactId = null,
-            contactName = "كهرباء وإنترنت",
-            invoiceId = null,
-            installmentId = null,
-            cashAccountId = cashIqd.id,
-            counterAccountId = utilAcc.id,
-            amount = 280_000.0,
-            currency = "IQD",
-            exchangeRate = 1500.0,
-            description = "أجور المولدة والإنترنت الشهري",
-            createdBy = "المحاسب الرئيسي",
-            fromSync = true
-        ).getOrThrow()
-
-        createVoucher(
-            type = VoucherType.PAYMENT,
-            dateMillis = now - 12 * day,
-            contactId = sup1,
-            contactName = "شركة الرافدين للاستيراد",
-            invoiceId = null,
-            installmentId = null,
-            cashAccountId = cashIqd.id,
-            counterAccountId = apAcc.id,
-            amount = 2_500_000.0,
-            currency = "IQD",
-            exchangeRate = 1500.0,
-            description = "دفعة على الحساب للمورد",
-            createdBy = "المدير العام",
-            fromSync = true
-        ).getOrThrow()
-
-        createVoucher(
-            type = VoucherType.RECEIPT,
-            dateMillis = now - 2 * day,
-            contactId = cust1,
-            contactName = "شركة النور التجارية",
-            invoiceId = null,
-            installmentId = null,
-            cashAccountId = cashIqd.id,
-            counterAccountId = arAcc.id,
-            amount = 1_000_000.0,
-            currency = "IQD",
-            exchangeRate = 1500.0,
-            description = "دفعة تحصيل من العميل",
-            createdBy = "موظف المبيعات",
-            fromSync = true
-        ).getOrThrow()
+        // Mixed dataset: remove ONLY unreferenced legacy demo products/contacts, never touch user data
+        val items = invoiceDao.getAllItems()
+        val removableProductIds = LegacyDemoDataMatcher.findRemovableDemoProductIds(products, items)
+        val removableContactIds = LegacyDemoDataMatcher.findRemovableDemoContactIds(contacts, invoices, vouchers)
+        if (removableProductIds.isNotEmpty() || removableContactIds.isNotEmpty()) {
+            db.withTransaction {
+                removableProductIds.forEach { productDao.deleteById(it) }
+                removableContactIds.forEach { contactDao.deleteById(it) }
+            }
+        }
     }
 
     // --- Internal Helpers ---

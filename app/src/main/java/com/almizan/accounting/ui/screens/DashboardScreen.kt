@@ -54,7 +54,6 @@ fun DashboardScreen(
     onOpenImporters: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenSyncSettings: () -> Unit = onOpenSettings,
-    onLoadDemoData: () -> Unit,
     onLockApp: () -> Unit,
     onSyncNow: () -> Unit = {}
 ) {
@@ -370,48 +369,6 @@ fun DashboardScreen(
                         SummaryMetricCell("فواتير اليوم", "${todayStats.third} فاتورة", InfoBlue)
                     )
                 )
-            }
-        }
-
-        // Welcome Demo Data Banner when empty
-        if (state.journalEntries.isEmpty() && state.invoices.isEmpty()) {
-            item {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = GoldSoft),
-                    border = BorderStroke(1.dp, GoldAccent.copy(alpha = 0.35f))
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = GoldAccent)
-                            Text(
-                                text = "مرحباً بك في نظام الميزان المحاسبي v1.6.1",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF78350F)
-                            )
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "شجرة الحسابات جاهزة للعمل فوراً. يمكنك إدخال منتجاتك ومستورديك أو تحميل بيانات تجريبية متكاملة لاستكشاف كافة الميزات.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF92400E)
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        Button(
-                            onClick = onLoadDemoData,
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = GoldAccent)
-                        ) {
-                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("تحميل بيانات تجريبية متكاملة")
-                        }
-                    }
-                }
             }
         }
 

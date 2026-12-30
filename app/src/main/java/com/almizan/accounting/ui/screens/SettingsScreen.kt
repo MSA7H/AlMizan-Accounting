@@ -1554,22 +1554,15 @@ fun SettingsScreen(
                                     Text("استعادة نسخة")
                                 }
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilledTonalButton(
-                                    onClick = { viewModel.loadDemoData() },
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(12.dp)
-                                ) {
-                                    Text("بيانات تجريبية")
-                                }
-                                OutlinedButton(
-                                    onClick = { showResetConfirm = true },
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = LossRed)
-                                ) {
-                                    Text("تصفير البيانات")
-                                }
+                            OutlinedButton(
+                                onClick = { showResetConfirm = true },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = LossRed)
+                            ) {
+                                Icon(Icons.Default.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("تصفير البيانات والبدء بقاعدة نظيفة")
                             }
                         }
                     }

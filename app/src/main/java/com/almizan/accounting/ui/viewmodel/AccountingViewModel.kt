@@ -771,7 +771,7 @@ class AccountingViewModel(private val repo: AccountingRepository) : ViewModel() 
         }
     }
 
-    // --- Backup, Restore, Demo & Reset ---
+    // --- Backup, Restore & Reset ---
     fun exportBackupJson(onReady: (String) -> Unit) {
         viewModelScope.launch {
             runCatching { repo.exportBackupJson() }
@@ -788,18 +788,10 @@ class AccountingViewModel(private val repo: AccountingRepository) : ViewModel() 
         }
     }
 
-    fun loadDemoData() {
-        viewModelScope.launch {
-            repo.loadDemoData()
-                .onSuccess { emitMessage("تم تحميل البيانات التجريبية المتكاملة بنجاح ✓") }
-                .onFailure { emitMessage("خطأ في تحميل البيانات التجريبية: ${it.message}") }
-        }
-    }
-
     fun resetAllData() {
         viewModelScope.launch {
             repo.resetAllTransactionsAndData()
-                .onSuccess { emitMessage("تم تصفير العمليات والبيانات مع الإبقاء على شجرة الحسابات") }
+                .onSuccess { emitMessage("تم تصفير العمليات والبيانات بنجاح — التطبيق جاهز لإدخال بياناتك الحقيقية") }
                 .onFailure { emitMessage("تعذر التصفير: ${it.message}") }
         }
     }

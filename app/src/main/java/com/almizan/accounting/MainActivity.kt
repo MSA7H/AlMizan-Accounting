@@ -302,7 +302,6 @@ private fun AlMizanRoot(
                         },
                         onOpenSettings = { openSettingsAt(-1) },
                         onOpenSyncSettings = { openSettingsAt(3) },
-                        onLoadDemoData = { viewModel.loadDemoData() },
                         onLockApp = { viewModel.lockApp() },
                         onSyncNow = { viewModel.syncNow(silent = false) }
                     )
@@ -660,7 +659,7 @@ private fun MoreHubScreen(
                         modifier = Modifier.fillMaxWidth().padding(14.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Text("نظام الميزان للمحاسبة المتكامل v1.6.1", fontWeight = FontWeight.Bold, color = EmeraldPrimary)
+                        Text("نظام الميزان للمحاسبة المتكامل v1.6.2", fontWeight = FontWeight.Bold, color = EmeraldPrimary)
                         Text(
                             "إدارة التصنيفات • ملاحظات الفواتير • المصاريف والالتزامات • ملصقات TSPL و PDF متجهي • مزامنة سحابية",
                             style = MaterialTheme.typography.labelSmall,
