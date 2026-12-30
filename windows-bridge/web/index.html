@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="X-UA-Compatible" content="IE=edge">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>نظام الميزان للمحاسبة المتكامل — الحاسوب ومركز الطباعة والمزامنة</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <div id="appShell" class="app-shell">
+    <!-- Persistent RTL Navigation Sidebar (Exact same 5 primary tabs + Hub shortcuts as Android) -->
+    <aside class="sidebar">
+      <div class="brand-box">
+        <div class="brand-logo">⚖</div>
+        <div class="brand-info">
+          <div class="brand-name" id="sidebarCompanyName">نظام الميزان للمحاسبة</div>
+          <div class="brand-sub" id="sidebarShopBadge">مركز البيانات • Win7 32-bit</div>
+        </div>
+      </div>
+
+      <div class="admin-switcher">
+        <label for="activeAdminSelect">الأدمن / البائع النشط (يُطبع بالفاتورة):</label>
+        <select id="activeAdminSelect"></select>
+      </div>
+
+      <nav class="nav-list" id="mainNav">
+        <button class="nav-item active" data-view="dashboard">
+          <span class="nav-ico">📊</span><span>الرئيسية</span>
+        </button>
+        <button class="nav-item" data-view="invoices">
+          <span class="nav-ico">🧾</span><span>الفواتير والمبيعات</span>
+          <span class="nav-badge" id="navInvoicesCount">0</span>
+        </button>
+        <button class="nav-item" data-view="inventory">
+          <span class="nav-ico">📦</span><span>المخزون والمنتجات</span>
+          <span class="nav-badge warn" id="navLowStockBadge" style="display:none">0</span>
+        </button>
+        <button class="nav-item" data-view="finance">
+          <span class="nav-ico">💰</span><span>المالية والمصاريف</span>
+        </button>
+        <button class="nav-item" data-view="management">
+          <span class="nav-ico">🧩</span><span>مركز الإدارة</span>
+          <span class="nav-badge danger" id="navOverdueBadge" style="display:none">0</span>
+        </button>
+
+        <div class="nav-divider">أقسام الإدارة والربط</div>
+        <button class="nav-sub" data-view="contacts"><span class="nav-ico">👥</span><span>العملاء والمستوردين والموردين</span></button>
+        <button class="nav-sub" data-view="installments"><span class="nav-ico">🗓</span><span>الأقساط والديون</span></button>
+        <button class="nav-sub" data-view="reports"><span class="nav-ico">📈</span><span>التقارير والقوائم المالية</span></button>
+        <button class="nav-sub" data-view="bridge"><span class="nav-ico">🖨</span><span>مركز الطباعة والمزامنة (QR)</span></button>
+        <button class="nav-sub" data-view="settings"><span class="nav-ico">⚙</span><span>الإعدادات الشاملة والتصنيفات</span></button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="sync-indicator" id="syncPill" title="اضغط للمزامنة الفورية">
+          <span class="dot ok" id="syncDot"></span>
+          <span id="syncPillText">متصل بمركز البيانات ✓</span>
+        </div>
+        <div class="sidebar-ver">الإصدار v1.7.0 • مزامنة تلقائية لحظية</div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="main-area">
+      <header class="topbar">
+        <div class="topbar-right">
+          <h1 id="pageTitle">لوحة التحكم الرئيسية</h1>
+          <span class="topbar-sub" id="pageSubtitle">نظرة شاملة حية على السيولة والمبيعات والأرباح</span>
+        </div>
+        <div class="topbar-left">
+          <button class="btn btn-sm btn-primary" id="topBtnNewSale">+ فاتورة بيع</button>
+          <button class="btn btn-sm btn-danger" id="topBtnNewExpense">+ مصروف / التزام</button>
+          <button class="btn btn-sm btn-outline" id="topBtnCurrency" title="تبديل عرض العملة">IQD ⇄ USD</button>
+          <button class="btn btn-sm btn-outline" id="topBtnSyncNow" title="تحديث ومزامنة فورية">🔄 مزامنة</button>
+          <button class="btn btn-sm btn-outline" id="topBtnDark" title="الوضع الليلي / الفاتح">🌙</button>
+        </div>
+      </header>
+
+      <section id="viewContainer" class="view-container">
+        <div class="loading-box">جاري تحميل نظام الميزان ومركز البيانات...</div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Global Modal Host -->
+  <div id="modalBackdrop" class="modal-backdrop" style="display:none">
+    <div id="modalCard" class="modal-card">
+      <div class="modal-head">
+        <h3 id="modalTitle">عنوان</h3>
+        <button class="modal-close" id="modalCloseBtn">✕</button>
+      </div>
+      <div id="modalBody" class="modal-body"></div>
+      <div id="modalFoot" class="modal-foot"></div>
+    </div>
+  </div>
+
+  <!-- Printable Document Host (for browser A4 PDF / Print preview) -->
+  <div id="printArea" class="print-only"></div>
+
+  <!-- Toast Host -->
+  <div id="toastBox" class="toast-box"></div>
+
+  <script src="/erp_engine.js"></script>
+  <script src="/qr_barcode.js"></script>
+  <script src="/app_ui.js"></script>
+</body>
+</html>

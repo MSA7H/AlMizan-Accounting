@@ -103,6 +103,23 @@ int main() {
     assert(decodeChunkedHttpBody(chunkedRaw, decodedChunked));
     assert(decodedChunked == "{\"ok\":true}\n");
 
-    std::cout << "ALL WINDOWS BRIDGE PROTOCOL & SYNC HUB TESTS PASSED (7/7)!\n";
+    // 8. Data Center SyncHub shop listing, stats & clean reset
+    auto shops = hub.listShopCodes();
+    bool foundShop1 = false;
+    for (const auto& sc : shops) {
+        if (sc == "shop1") foundShop1 = true;
+    }
+    assert(foundShop1);
+    auto stats = hub.getShopStats("shop1");
+    assert(stats.latestSeq == 2);
+    assert(stats.eventCount == 2);
+    assert(stats.hasSnapshot);
+    assert(stats.snapshotSeq == 2);
+    assert(stats.lastActor == "أدمن علي");
+    assert(hub.resetShop("shop1"));
+    auto statsAfterReset = hub.getShopStats("shop1");
+    assert(statsAfterReset.latestSeq == 0 && statsAfterReset.eventCount == 0 && !statsAfterReset.hasSnapshot);
+
+    std::cout << "ALL WINDOWS BRIDGE PROTOCOL & DATA CENTER TESTS PASSED (8/8)!\n";
     return 0;
 }

@@ -11,8 +11,13 @@
 #endif
 
 #include <algorithm>
+#include <cstdio>
 #include <fstream>
+#include <set>
 #include <sstream>
+#ifndef _WIN32
+#include <dirent.h>
+#endif
 
 namespace almizan {
 
@@ -294,6 +299,96 @@ SyncHubSnapshot SyncHub::loadSnapshot(const std::string& shopCode) {
     snap.backupBase64 = extractJsonString(raw, "backupBase64", "");
     snap.exists = !snap.snapshotId.empty() && !snap.backupBase64.empty();
     return snap;
+}
+
+std::vector<std::string> SyncHub::listShopCodes() {
+    std::set<std::string> shops;
+    auto inspectName = [&](const std::string& fname) {
+        const std::string evSuffix = "_events.tsv";
+        const std::string snapSuffix = "_snapshot.json";
+        if (fname.size() > evSuffix.size() &&
+            fname.compare(fname.size() - evSuffix.size(), evSuffix.size(), evSuffix) == 0) {
+            shops.insert(fname.substr(0, fname.size() - evSuffix.size()));
+        } else if (fname.size() > snapSuffix.size() &&
+            fname.compare(fname.size() - snapSuffix.size(), snapSuffix.size(), snapSuffix) == 0) {
+            shops.insert(fname.substr(0, fname.size() - snapSuffix.size()));
+        }
+    };
+
+    lock();
+    ensureBaseDir();
+#ifdef _WIN32
+    std::wstring pattern = utf8ToWide(baseDir_ + "\\*");
+    WIN32_FIND_DATAW fd{};
+    HANDLE hf = FindFirstFileW(pattern.c_str(), &fd);
+    if (hf != INVALID_HANDLE_VALUE) {
+        do {
+            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+                inspectName(wideToUtf8(fd.cFileName));
+            }
+        } while (FindNextFileW(hf, &fd));
+        FindClose(hf);
+    }
+#else
+    DIR* dir = opendir(baseDir_.c_str());
+    if (dir) {
+        struct dirent* ent = nullptr;
+        while ((ent = readdir(dir)) != nullptr) {
+            inspectName(ent->d_name);
+        }
+        closedir(dir);
+    }
+#endif
+    unlock();
+
+    return std::vector<std::string>(shops.begin(), shops.end());
+}
+
+SyncHub::SyncShopStats SyncHub::getShopStats(const std::string& shopCode) {
+    std::string safeShop = sanitizeShopCode(shopCode);
+    SyncShopStats st;
+    lock();
+    auto all = readAllEventsUnlocked(safeShop);
+    std::string rawSnap;
+    bool snapFound = readFileToString(snapshotFilePath(safeShop), rawSnap);
+    unlock();
+
+    st.eventCount = all.size();
+    for (const auto& ev : all) {
+        if (ev.seq >= st.latestSeq) {
+            st.latestSeq = ev.seq;
+            st.lastActor = ev.actor;
+            st.lastTimestampMs = ev.timestampMs;
+        }
+    }
+    if (snapFound && !rawSnap.empty()) {
+        std::string sid = extractJsonString(rawSnap, "snapshotId", "");
+        if (!sid.empty()) {
+            st.hasSnapshot = true;
+            st.snapshotSeq = extractJsonInt64(rawSnap, "snapshotSeq", 0);
+            if (st.lastActor.empty()) {
+                st.lastActor = extractJsonString(rawSnap, "actor", "");
+                st.lastTimestampMs = extractJsonInt64(rawSnap, "ts", 0);
+            }
+        }
+    }
+    return st;
+}
+
+bool SyncHub::resetShop(const std::string& shopCode) {
+    std::string safeShop = sanitizeShopCode(shopCode);
+    lock();
+    std::string evPath = eventsFilePath(safeShop);
+    std::string snapPath = snapshotFilePath(safeShop);
+#ifdef _WIN32
+    DeleteFileW(utf8ToWide(evPath).c_str());
+    DeleteFileW(utf8ToWide(snapPath).c_str());
+#else
+    std::remove(evPath.c_str());
+    std::remove(snapPath.c_str());
+#endif
+    unlock();
+    return true;
 }
 
 } // namespace almizan

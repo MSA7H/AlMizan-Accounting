@@ -61,6 +61,19 @@ public:
 
     SyncHubSnapshot loadSnapshot(const std::string& shopCode);
 
+    struct SyncShopStats {
+        int64_t latestSeq = 0;
+        size_t eventCount = 0;
+        bool hasSnapshot = false;
+        int64_t snapshotSeq = 0;
+        std::string lastActor;
+        int64_t lastTimestampMs = 0;
+    };
+
+    std::vector<std::string> listShopCodes();
+    SyncShopStats getShopStats(const std::string& shopCode);
+    bool resetShop(const std::string& shopCode);
+
 private:
     std::string baseDir_;
     void* lockImpl_; // CRITICAL_SECTION* on Win32, nullptr on single-thread test host

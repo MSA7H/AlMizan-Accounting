@@ -11,6 +11,8 @@ struct BridgeConfig {
     std::string defaultA4Printer;
     std::string defaultTsplPrinter;
     std::string authToken;
+    std::string shopCode = "almizan_shop";
+    bool autoOpenApp = true;
 };
 
 std::wstring utf8ToWide(const std::string& utf8);

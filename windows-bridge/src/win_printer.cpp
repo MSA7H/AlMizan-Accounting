@@ -132,6 +132,13 @@ BridgeConfig loadBridgeConfig() {
     GetPrivateProfileStringW(L"Bridge", L"AuthToken", L"", buf, 512, ini.c_str());
     cfg.authToken = wideToUtf8(buf);
 
+    memset(buf, 0, sizeof(buf));
+    GetPrivateProfileStringW(L"Bridge", L"ShopCode", L"almizan_shop", buf, 512, ini.c_str());
+    cfg.shopCode = wideToUtf8(buf);
+    if (cfg.shopCode.empty()) cfg.shopCode = "almizan_shop";
+
+    cfg.autoOpenApp = (GetPrivateProfileIntW(L"Bridge", L"AutoOpenApp", 1, ini.c_str()) != 0);
+
     // Smart auto-selection preferring real physical A4 printers over Fax / XPS / Thermal
     auto printers = listWindowsPrinters();
     std::string winDef = getDefaultWindowsPrinter();
@@ -159,6 +166,8 @@ bool saveBridgeConfig(const BridgeConfig& cfg) {
     ok = ok && (WritePrivateProfileStringW(L"Bridge", L"DefaultA4Printer", utf8ToWide(cfg.defaultA4Printer).c_str(), ini.c_str()) != 0);
     ok = ok && (WritePrivateProfileStringW(L"Bridge", L"DefaultTsplPrinter", utf8ToWide(cfg.defaultTsplPrinter).c_str(), ini.c_str()) != 0);
     ok = ok && (WritePrivateProfileStringW(L"Bridge", L"AuthToken", utf8ToWide(cfg.authToken).c_str(), ini.c_str()) != 0);
+    ok = ok && (WritePrivateProfileStringW(L"Bridge", L"ShopCode", utf8ToWide(cfg.shopCode.empty() ? "almizan_shop" : cfg.shopCode).c_str(), ini.c_str()) != 0);
+    ok = ok && (WritePrivateProfileStringW(L"Bridge", L"AutoOpenApp", cfg.autoOpenApp ? L"1" : L"0", ini.c_str()) != 0);
     return ok;
 }
 
