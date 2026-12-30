@@ -373,7 +373,7 @@ fun InventoryScreen(
             product = prod,
             settings = state.settings,
             initialCopies = 1,
-            onSaveDefaultSize = { w, h, g, algo -> viewModel.saveDefaultLabelSize(w, h, g, algo) },
+            onSaveDefaultSize = { w, h, g, algo, scale -> viewModel.saveDefaultLabelSize(w, h, g, algo, scale) },
             onDismiss = { barcodeProduct = null },
             onMessage = { viewModel.emitMessage(it) }
         )

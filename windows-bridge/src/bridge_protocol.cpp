@@ -304,16 +304,45 @@ std::vector<uint8_t> buildTestTsplLabel(
     const std::string& sku,
     const std::string& priceText
 ) {
+    int safeW = std::max(20, std::min(widthMm, 110));
+    int safeH = std::max(15, std::min(heightMm, 100));
+    int safeG = std::max(1, std::min(gapMm, 10));
+    int dotsW = safeW * 8;
+    int dotsH = safeH * 8;
+
+    // Approximate Code 128B module width (Start + chars + checksum + Stop) and pick crisp narrow bar
+    int estModules = static_cast<int>(sku.size() + 3) * 11 + 2;
+    int narrow = (estModules * 2 <= static_cast<int>(dotsW * 0.86)) ? 2 : 1;
+    int barW = estModules * narrow;
+    int barX = std::max(8, (dotsW - barW) / 2);
+    int barH = std::max(36, std::min(88, static_cast<int>(dotsH * 0.38)));
+
+    int titleW = static_cast<int>(title.size()) * 16; // TSPL font "3" = 16x24 dots
+    int titleX = std::max(8, (dotsW - titleW) / 2);
+    int priceW = static_cast<int>(priceText.size()) * 16;
+    int priceX = std::max(8, (dotsW - priceW) / 2);
+
+    bool hasPrice = !priceText.empty();
+    int totalH = 24 + 8 + barH + 24 + (hasPrice ? (8 + 24) : 0);
+    int startY = std::max(6, (dotsH - totalH) / 2);
+    int barY = startY + 24 + 8;
+    int priceY = barY + barH + 28;
+
     std::ostringstream cmd;
-    cmd << "SIZE " << widthMm << " mm," << heightMm << " mm\r\n"
-        << "GAP " << gapMm << " mm,0 mm\r\n"
-        << "DIRECTION 1\r\n"
+    cmd << "SIZE " << safeW << " mm," << safeH << " mm\r\n"
+        << "GAP " << safeG << " mm,0 mm\r\n"
+        << "SHIFT 0\r\n"
+        << "OFFSET 0 mm\r\n"
+        << "DIRECTION 1,0\r\n"
         << "DENSITY 10\r\n"
+        << "REFERENCE 0,0\r\n"
         << "CLS\r\n"
-        << "TEXT 24,18,\"3\",0,1,1,\"" << title << "\"\r\n"
-        << "BARCODE 24,58,\"128\",82,1,0,2,2,\"" << sku << "\"\r\n"
-        << "TEXT 24,178,\"3\",0,1,1,\"" << priceText << "\"\r\n"
-        << "PRINT 1,1\r\n";
+        << "TEXT " << titleX << "," << startY << ",\"3\",0,1,1,\"" << title << "\"\r\n"
+        << "BARCODE " << barX << "," << barY << ",\"128\"," << barH << ",2,0," << narrow << "," << narrow << ",\"" << sku << "\"\r\n";
+    if (hasPrice) {
+        cmd << "TEXT " << priceX << "," << priceY << ",\"3\",0,1,1,\"" << priceText << "\"\r\n";
+    }
+    cmd << "PRINT 1,1\r\n";
     std::string s = cmd.str();
     return std::vector<uint8_t>(s.begin(), s.end());
 }

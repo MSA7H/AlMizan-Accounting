@@ -55,18 +55,19 @@ object VectorLabelMath {
         modules: BooleanArray,
         quietZoneRatio: Float = 0.07f
     ): List<VectorBarRect> {
-        if (modules.isEmpty() || pageWidthPt <= 10f) return emptyList()
+        val trimmed = TsplCommandBuilder.trimModuleQuietZone(modules)
+        if (trimmed.isEmpty() || pageWidthPt <= 10f) return emptyList()
         val safeQuiet = quietZoneRatio.coerceIn(0.04f, 0.20f)
         val usableWidthPt = (pageWidthPt * (1f - 2f * safeQuiet)).coerceAtLeast(16f)
-        val moduleWidthPt = usableWidthPt / modules.size.toFloat()
+        val moduleWidthPt = usableWidthPt / trimmed.size.toFloat()
         val startX = (pageWidthPt - usableWidthPt) / 2f
 
-        val bars = ArrayList<VectorBarRect>(modules.size / 2)
+        val bars = ArrayList<VectorBarRect>(trimmed.size / 2)
         var i = 0
-        while (i < modules.size) {
-            if (modules[i]) {
+        while (i < trimmed.size) {
+            if (trimmed[i]) {
                 val runStart = i
-                while (i < modules.size && modules[i]) {
+                while (i < trimmed.size && trimmed[i]) {
                     i++
                 }
                 val left = startX + runStart * moduleWidthPt
@@ -92,25 +93,46 @@ data class RenderedVectorLabel(
 /**
  * True Vector PDF Thermal Label Generator (`PDF متجهي`).
  * Draws mathematical Code 128 vector rectangles + crisp centered Arabic RTL typography directly onto
- * an exact physical-millimeter `PdfDocument` page (`widthMm × heightMm`), compatible with 100% of
- * Windows GDI thermal printers (Zebra, Brother, Dymo, Xprinter GDI), Android Print Services, and PDF viewers.
+ * an exact physical-millimeter `PdfDocument` page (`widthMm × heightMm`), strictly dead-centered
+ * both horizontally and vertically, compatible with 100% of Windows GDI thermal printers,
+ * Android Print Services, and PDF viewers.
  */
 object VectorLabelPdfExporter {
 
-    private fun fitCenteredTextSize(
+    private data class VectorLineSpec(
+        val text: String,
+        val targetPt: Float,
+        val minPt: Float,
+        val bold: Boolean,
+        val monospace: Boolean = false
+    )
+
+    private data class MeasuredVectorLine(
+        val spec: VectorLineSpec,
+        val sizePt: Float,
+        val ascent: Float,
+        val descent: Float,
+        val boxH: Float
+    )
+
+    private fun measureLine(
         paint: Paint,
-        text: String,
-        targetSizePt: Float,
-        minSizePt: Float,
-        maxWidthPt: Float
-    ): Float {
-        var sz = targetSizePt
+        line: VectorLineSpec,
+        maxWidthPt: Float,
+        extraScale: Float = 1f
+    ): MeasuredVectorLine {
+        val family = if (line.monospace) Typeface.MONOSPACE else Typeface.DEFAULT
+        paint.typeface = Typeface.create(family, if (line.bold) Typeface.BOLD else Typeface.NORMAL)
+        val minSz = (line.minPt * extraScale.coerceAtMost(1f)).coerceAtLeast(3.6f)
+        var sz = (line.targetPt * extraScale).coerceAtLeast(minSz)
         paint.textSize = sz
-        while (sz > minSizePt && paint.measureText(text) > maxWidthPt) {
-            sz -= 0.35f
+        while (sz > minSz && paint.measureText(line.text) > maxWidthPt) {
+            sz -= 0.3f
             paint.textSize = sz
         }
-        return sz
+        val fm = paint.fontMetrics
+        val boxH = ((fm.descent - fm.ascent) * 1.08f).coerceAtLeast(sz * 1.05f)
+        return MeasuredVectorLine(line, sz, fm.ascent, fm.descent, boxH)
     }
 
     fun generateVectorLabelPdfFile(
@@ -129,6 +151,7 @@ object VectorLabelPdfExporter {
         val pageH = VectorLabelMath.mmToPagePt(heightMm)
         val wf = pageW.toFloat()
         val hf = pageH.toFloat()
+        val textScale = spec.safeTextScale
 
         val (barcodeCode, modules) = VectorLabelMath.encodeCode128VectorModules(rawSku, productId)
         val vectorBars = VectorLabelMath.computeCenteredVectorBars(wf, modules, quietZoneRatio = 0.07f)
@@ -154,75 +177,113 @@ object VectorLabelPdfExporter {
         val padX = (wf * 0.055f).coerceAtLeast(4f)
         val maxTextW = (wf - padX * 2f).coerceAtLeast(24f)
 
+        // Build active text line definitions scaled cleanly by user's textScale
+        val topSpecs = buildList {
+            if (hasCompany) {
+                add(
+                    VectorLineSpec(
+                        text = companyName.trim(),
+                        targetPt = (hf * 0.088f).coerceIn(5.0f, 11.5f) * textScale,
+                        minPt = 4.0f,
+                        bold = false
+                    )
+                )
+            }
+            add(
+                VectorLineSpec(
+                    text = productName.trim(),
+                    targetPt = (hf * (if (hasCompany) 0.115f else 0.132f)).coerceIn(6.0f, 15.5f) * textScale,
+                    minPt = 4.6f,
+                    bold = true
+                )
+            )
+        }
+
+        val bottomSpecs = buildList {
+            add(
+                VectorLineSpec(
+                    text = barcodeCode,
+                    targetPt = (hf * (if (hasPrice) 0.085f else 0.102f)).coerceIn(4.8f, 12.0f) * textScale,
+                    minPt = 4.0f,
+                    bold = !hasPrice,
+                    monospace = true
+                )
+            )
+            if (hasPrice) {
+                add(
+                    VectorLineSpec(
+                        text = priceFormatted.trim(),
+                        targetPt = (hf * 0.125f).coerceIn(6.2f, 15.5f) * textScale,
+                        minPt = 4.8f,
+                        bold = true
+                    )
+                )
+            }
+        }
+
+        val padY = (hf * 0.045f).coerceIn(2.0f, 6.0f)
+        val lineGap = (hf * 0.016f).coerceIn(0.8f, 2.5f)
+        val gapTop = (hf * 0.032f).coerceIn(1.5f, 4.0f)
+        val gapBottom = (hf * 0.025f).coerceIn(1.2f, 3.2f)
+        val minBarH = (hf * 0.30f).coerceAtLeast(14f)
+
+        var measuredTop = topSpecs.map { measureLine(textPaint, it, maxTextW) }
+        var measuredBottom = bottomSpecs.map { measureLine(textPaint, it, maxTextW) }
+
+        fun stackHeight(lines: List<MeasuredVectorLine>): Float =
+            lines.sumOf { it.boxH.toDouble() }.toFloat() + (lines.size - 1).coerceAtLeast(0) * lineGap
+
+        var topTotalH = stackHeight(measuredTop)
+        var bottomTotalH = stackHeight(measuredBottom)
+        val maxTextBudget = (hf - padY * 2f - gapTop - gapBottom - minBarH).coerceAtLeast(12f)
+        if (topTotalH + bottomTotalH > maxTextBudget && (topTotalH + bottomTotalH) > 0f) {
+            val shrink = (maxTextBudget / (topTotalH + bottomTotalH)).coerceIn(0.45f, 1f)
+            measuredTop = topSpecs.map { measureLine(textPaint, it, maxTextW, shrink) }
+            measuredBottom = bottomSpecs.map { measureLine(textPaint, it, maxTextW, shrink) }
+            topTotalH = stackHeight(measuredTop)
+            bottomTotalH = stackHeight(measuredBottom)
+        }
+
+        val remainingForBar = (hf - padY * 2f - topTotalH - bottomTotalH - gapTop - gapBottom).coerceAtLeast(minBarH)
+        val idealBarRatio = if (!hasCompany && !hasPrice) 0.44f else 0.38f
+        val barH = (hf * idealBarRatio).coerceIn(minBarH, remainingForBar)
+
+        val totalContentH = topTotalH + gapTop + barH + gapBottom + bottomTotalH
+        val startY = ((hf - totalContentH) / 2f).coerceAtLeast(1.0f)
+
         for (pageNum in 1..totalPages) {
             val pageInfo = PdfDocument.PageInfo.Builder(pageW, pageH, pageNum).create()
             val page = doc.startPage(pageInfo)
             val canvas = page.canvas
             canvas.drawColor(Color.WHITE)
 
-            // Vertical proportions centered cleanly inside any custom mm label height
-            val topBandH = hf * (if (hasCompany) 0.28f else 0.20f)
-            val bottomBandH = hf * (if (hasPrice) 0.27f else 0.15f)
-            val gapTop = (hf * 0.025f).coerceAtLeast(1.5f)
-            val gapBottom = (hf * 0.02f).coerceAtLeast(1.2f)
-            val barH = (hf - topBandH - bottomBandH - gapTop - gapBottom - (hf * 0.06f))
-                .coerceIn(hf * 0.28f, hf * 0.50f)
-
-            val contentH = topBandH + gapTop + barH + gapBottom + bottomBandH
-            val startY = ((hf - contentH) / 2f).coerceAtLeast(1.5f)
-
-            // 1. Top Vector Typography (Company Name + Product Name)
-            if (hasCompany) {
-                val compSlotH = topBandH * 0.43f
-                textPaint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-                fitCenteredTextSize(textPaint, companyName, (hf * 0.090f).coerceIn(5.2f, 11f), 4.2f, maxTextW)
-                val fm1 = textPaint.fontMetrics
-                val cy1 = startY + compSlotH / 2f - (fm1.ascent + fm1.descent) / 2f
-                canvas.drawText(companyName, wf / 2f, cy1, textPaint)
-
-                val prodSlotH = topBandH * 0.57f
-                textPaint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                fitCenteredTextSize(textPaint, productName, (hf * 0.118f).coerceIn(6.2f, 14.5f), 4.8f, maxTextW)
-                val fm2 = textPaint.fontMetrics
-                val cy2 = startY + compSlotH + prodSlotH / 2f - (fm2.ascent + fm2.descent) / 2f
-                canvas.drawText(productName, wf / 2f, cy2, textPaint)
-            } else {
-                textPaint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                fitCenteredTextSize(textPaint, productName, (hf * 0.128f).coerceIn(6.5f, 15.5f), 5.0f, maxTextW)
-                val fm = textPaint.fontMetrics
-                val cy = startY + topBandH / 2f - (fm.ascent + fm.descent) / 2f
-                canvas.drawText(productName, wf / 2f, cy, textPaint)
+            // 1. Top Vector Typography — strictly centered horizontally & vertically
+            var cursorY = startY
+            measuredTop.forEachIndexed { idx, m ->
+                val family = if (m.spec.monospace) Typeface.MONOSPACE else Typeface.DEFAULT
+                textPaint.typeface = Typeface.create(family, if (m.spec.bold) Typeface.BOLD else Typeface.NORMAL)
+                textPaint.textSize = m.sizePt
+                val baseline = cursorY + (m.boxH - (m.ascent + m.descent)) / 2f
+                canvas.drawText(m.spec.text, wf / 2f, baseline, textPaint)
+                cursorY += m.boxH + if (idx < measuredTop.lastIndex) lineGap else 0f
             }
 
             // 2. Center Mathematical Vector Code 128 Bars
-            val barTop = startY + topBandH + gapTop
+            val barTop = startY + topTotalH + gapTop
             val barBottom = barTop + barH
             for (bar in vectorBars) {
                 canvas.drawRect(RectF(bar.leftPt, barTop, bar.rightPt, barBottom), barPaint)
             }
 
-            // 3. Bottom Vector Typography (Monospace Code 128 Digits + Optional Bold Price)
-            val bottomStart = barBottom + gapBottom
-            if (hasPrice) {
-                val skuSlotH = bottomBandH * 0.42f
-                textPaint.typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
-                fitCenteredTextSize(textPaint, barcodeCode, (hf * 0.085f).coerceIn(4.8f, 10.5f), 4.0f, maxTextW)
-                val fmSku = textPaint.fontMetrics
-                val cySku = bottomStart + skuSlotH / 2f - (fmSku.ascent + fmSku.descent) / 2f
-                canvas.drawText(barcodeCode, wf / 2f, cySku, textPaint)
-
-                val priceSlotH = bottomBandH * 0.58f
-                textPaint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                fitCenteredTextSize(textPaint, priceFormatted, (hf * 0.125f).coerceIn(6.5f, 15.5f), 5.0f, maxTextW)
-                val fmPrice = textPaint.fontMetrics
-                val cyPrice = bottomStart + skuSlotH + priceSlotH / 2f - (fmPrice.ascent + fmPrice.descent) / 2f
-                canvas.drawText(priceFormatted, wf / 2f, cyPrice, textPaint)
-            } else {
-                textPaint.typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-                fitCenteredTextSize(textPaint, barcodeCode, (hf * 0.10f).coerceIn(5.2f, 12f), 4.2f, maxTextW)
-                val fmSku = textPaint.fontMetrics
-                val cySku = bottomStart + bottomBandH / 2f - (fmSku.ascent + fmSku.descent) / 2f
-                canvas.drawText(barcodeCode, wf / 2f, cySku, textPaint)
+            // 3. Bottom Vector Typography — strictly centered horizontally & vertically
+            var bottomCursorY = barBottom + gapBottom
+            measuredBottom.forEachIndexed { idx, m ->
+                val family = if (m.spec.monospace) Typeface.MONOSPACE else Typeface.DEFAULT
+                textPaint.typeface = Typeface.create(family, if (m.spec.bold) Typeface.BOLD else Typeface.NORMAL)
+                textPaint.textSize = m.sizePt
+                val baseline = bottomCursorY + (m.boxH - (m.ascent + m.descent)) / 2f
+                canvas.drawText(m.spec.text, wf / 2f, baseline, textPaint)
+                bottomCursorY += m.boxH + if (idx < measuredBottom.lastIndex) lineGap else 0f
             }
 
             doc.finishPage(page)

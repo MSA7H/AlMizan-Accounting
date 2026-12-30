@@ -468,6 +468,7 @@
       labelGapMm: 2,
       labelDensity: 10,
       labelPrintAlgorithm: 'TSPL',
+      labelTextScale: 1.0,
       qrChannelLabel: 'قناة التلغرام',
       qrChannelUrl: '',
       showQrOnInvoices: true,
@@ -513,6 +514,7 @@
     s.labelGapMm = Math.max(1, Math.min(10, Number(s.labelGapMm) || 2));
     s.labelDensity = Math.max(1, Math.min(15, Number(s.labelDensity) || 10));
     s.labelPrintAlgorithm = LabelPrintAlgorithm.normalize(s.labelPrintAlgorithm);
+    s.labelTextScale = Math.max(0.65, Math.min(1.60, Number(s.labelTextScale) > 0 ? Number(s.labelTextScale) : 1.0));
     s.invoiceQrSizePt = Math.max(44, Math.min(96, Number(s.invoiceQrSizePt) || 66));
     s.bridgePrintDpi = Math.max(150, Math.min(600, Number(s.bridgePrintDpi) || 600));
     s.invoiceFontScale = Math.max(0.85, Math.min(1.35, Number(s.invoiceFontScale) || 1.0));
@@ -1710,6 +1712,7 @@
       labelGapMm: clean.labelGapMm,
       labelDensity: clean.labelDensity,
       labelPrintAlgorithm: clean.labelPrintAlgorithm,
+      labelTextScale: clean.labelTextScale,
       qrChannelLabel: clean.qrChannelLabel,
       qrChannelUrl: clean.qrChannelUrl,
       showQrOnInvoices: Boolean(clean.showQrOnInvoices),

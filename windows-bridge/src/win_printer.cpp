@@ -13,6 +13,7 @@
 #include <iphlpapi.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <sstream>
 
@@ -563,30 +564,27 @@ static HDC openA4PrinterJobDC(
 }
 
 /**
- * Renders a decoded GDI+ Bitmap onto the printer HDC using pure Win32 GDI bottom-up banded StretchDIBits
+ * Renders a decoded GDI+ Bitmap into an explicit destination rectangle (offsetX, offsetY, drawW, drawH)
+ * on the printer HDC using pure Win32 GDI bottom-up banded StretchDIBits
  * (256 scanlines per band, ~1.2 MB peak RAM even at 600 DPI 4960x7016, ZERO alpha channel, ZERO GDI+ EMF bloat).
  * Compatible with 100% of Windows 7 32-bit GDI, PCL, PostScript, Canon CAPT, HP ZJS, and Brother laser drivers.
  */
-static bool renderBitmapBandedGdi(
+static bool renderBitmapBandedGdiRect(
     HDC hdc,
     Gdiplus::Bitmap* bmp,
-    int pageW,
-    int pageH,
+    int offsetX,
+    int offsetY,
+    int drawW,
+    int drawH,
     bool monochrome,
     std::string& outError
 ) {
     const int imgW = static_cast<int>(bmp->GetWidth());
     const int imgH = static_cast<int>(bmp->GetHeight());
-    if (imgW <= 0 || imgH <= 0 || pageW <= 0 || pageH <= 0) {
+    if (imgW <= 0 || imgH <= 0 || drawW <= 0 || drawH <= 0) {
         outError = "أبعاد صفحة الطباعة غير صالحة";
         return false;
     }
-
-    const double scale = std::min(static_cast<double>(pageW) / imgW, static_cast<double>(pageH) / imgH);
-    const int drawW = std::max(1, static_cast<int>(imgW * scale + 0.5));
-    const int drawH = std::max(1, static_cast<int>(imgH * scale + 0.5));
-    const int offsetX = (pageW - drawW) / 2;
-    const int offsetY = (pageH - drawH) / 2;
 
     SetStretchBltMode(hdc, HALFTONE);
     SetBrushOrgEx(hdc, 0, 0, nullptr);
@@ -674,6 +672,28 @@ static bool renderBitmapBandedGdi(
         }
     }
     return true;
+}
+
+static bool renderBitmapBandedGdi(
+    HDC hdc,
+    Gdiplus::Bitmap* bmp,
+    int pageW,
+    int pageH,
+    bool monochrome,
+    std::string& outError
+) {
+    const int imgW = static_cast<int>(bmp->GetWidth());
+    const int imgH = static_cast<int>(bmp->GetHeight());
+    if (imgW <= 0 || imgH <= 0 || pageW <= 0 || pageH <= 0) {
+        outError = "أبعاد صفحة الطباعة غير صالحة";
+        return false;
+    }
+    const double scale = std::min(static_cast<double>(pageW) / imgW, static_cast<double>(pageH) / imgH);
+    const int drawW = std::max(1, static_cast<int>(imgW * scale + 0.5));
+    const int drawH = std::max(1, static_cast<int>(imgH * scale + 0.5));
+    const int offsetX = (pageW - drawW) / 2;
+    const int offsetY = (pageH - drawH) / 2;
+    return renderBitmapBandedGdiRect(hdc, bmp, offsetX, offsetY, drawW, drawH, monochrome, outError);
 }
 
 bool printA4PngPages(
@@ -858,22 +878,22 @@ bool printTestA4Page(
         rtlFmt.SetFormatFlags(Gdiplus::StringFormatFlagsDirectionRightToLeft);
 
         Gdiplus::RectF titleRect(static_cast<float>(margin + 16 * s), static_cast<float>(margin + 28 * s), static_cast<float>(pageW - margin * 2 - 32 * s), static_cast<float>(50 * s));
-        g.DrawString(L"اختبار جسر طباعة نظام الميزان v1.5.2 (A4 - Windows 7 32-bit)", -1, &titleFont, titleRect, &rtlFmt, &whiteBrush);
+        g.DrawString(L"اختبار جسر طباعة نظام الميزان v1.7.1 (A4 - Windows 7 32-bit)", -1, &titleFont, titleRect, &rtlFmt, &whiteBrush);
 
         int boxY = margin + bannerH + static_cast<int>(36 * s);
         g.DrawRectangle(&borderPen, margin, boxY, pageW - margin * 2, static_cast<int>(210 * s));
 
         std::wstring info =
-            L"تمت الطباعة بنجاح عبر محرك GDI المحسّن لجسر ويندوز 7 (v1.5.2)!\n\n"
+            L"تمت الطباعة بنجاح عبر محرك GDI المحسّن لجسر ويندوز 7 (v1.7.1)!\n\n"
             L"الطابعة المختارة: " + printerW + L"\n"
             L"عنوان الشبكة للربط مع تطبيق الأندرويد: " + utf8ToWide(bridgeUrlUtf8) + L"\n"
-            L"محرك الأشرطة 8-bit/24-bit DIB جاهز لطباعة فواتير A4 العربية بدقة ليزر 600 DPI.";
+            L"محرك الأشرطة 8-bit/24-bit DIB جاهز لطباعة فواتير A4 العربية بدقة ليزر 600 DPI وملصقات بالمنتصف 100%.";
 
         Gdiplus::RectF bodyRect(static_cast<float>(margin + 20 * s), static_cast<float>(boxY + 24 * s), static_cast<float>(pageW - margin * 2 - 40 * s), static_cast<float>(170 * s));
         g.DrawString(info.c_str(), -1, &bodyFont, bodyRect, &rtlFmt, &darkBrush);
 
         Gdiplus::RectF footRect(static_cast<float>(margin), static_cast<float>(pageH - margin - 30 * s), static_cast<float>(pageW - margin * 2), static_cast<float>(30 * s));
-        g.DrawString(L"Al-Mizan Accounting ERP — Windows 7 32-bit Native GDI Print & Sync Bridge v1.5.2", -1, &bodyFont, footRect, nullptr, &darkBrush);
+        g.DrawString(L"Al-Mizan Accounting ERP — Windows 7 32-bit Native GDI Print & Sync Bridge v1.7.1", -1, &bodyFont, footRect, nullptr, &darkBrush);
     }
 
     if (EndPage(hdc) <= 0 || EndDoc(hdc) <= 0) {
@@ -912,14 +932,12 @@ static HDC openLabelPrinterJobDC(
                 DWORD origFields = inDm->dmFields;
                 int safeW = std::max(20, std::min(widthMm, 120));
                 int safeH = std::max(15, std::min(heightMm, 120));
+                // Do NOT force DMORIENT_PORTRAIT on custom thermal media (widthMm > heightMm causes rotation/shift on some drivers!)
                 if ((origFields & (DM_PAPERWIDTH | DM_PAPERLENGTH)) != 0) {
                     inDm->dmFields |= DM_PAPERSIZE | DM_PAPERWIDTH | DM_PAPERLENGTH;
                     inDm->dmPaperSize = DMPAPER_USER;
                     inDm->dmPaperWidth = static_cast<short>(safeW * 10);   // tenths of mm
                     inDm->dmPaperLength = static_cast<short>(safeH * 10);  // tenths of mm
-                }
-                if ((origFields & DM_ORIENTATION) != 0) {
-                    inDm->dmOrientation = DMORIENT_PORTRAIT;
                 }
                 if ((origFields & DM_COLOR) != 0) {
                     inDm->dmColor = DMCOLOR_MONOCHROME;
@@ -999,17 +1017,34 @@ bool printVectorLabelPages(
     healAndInspectPrinterQueue(printerW, false, cleared, resumed, hwWarn);
 
     int safeCopies = std::max(1, std::min(copies, 200));
+    int safeWmm = std::max(20, std::min(widthMm, 120));
+    int safeHmm = std::max(15, std::min(heightMm, 120));
     std::vector<uint8_t> dmBuf;
     DWORD winErr = 0;
-    HDC hdc = openLabelPrinterJobDC(printerW, widthMm, heightMm, requestedDpi, dmBuf, winErr);
+    HDC hdc = openLabelPrinterJobDC(printerW, safeWmm, safeHmm, requestedDpi, dmBuf, winErr);
     if (!hdc) {
         outError = "تعذر بدء طباعة الملصق المتجهي على (" + target + ") خطأ " + std::to_string(winErr);
         if (!hwWarn.empty()) outError += " — " + hwWarn;
         return false;
     }
 
+    // Physical paper & unprintable hardware offset metrics for guaranteed dead-center placement
     int pageW = GetDeviceCaps(hdc, HORZRES);
     int pageH = GetDeviceCaps(hdc, VERTRES);
+    int dpiX = GetDeviceCaps(hdc, LOGPIXELSX);
+    int dpiY = GetDeviceCaps(hdc, LOGPIXELSY);
+    int physW = GetDeviceCaps(hdc, PHYSICALWIDTH);
+    int physH = GetDeviceCaps(hdc, PHYSICALHEIGHT);
+    int physOffX = GetDeviceCaps(hdc, PHYSICALOFFSETX);
+    int physOffY = GetDeviceCaps(hdc, PHYSICALOFFSETY);
+    if (physW <= 0) physW = pageW;
+    if (physH <= 0) physH = pageH;
+
+    int targetW = (dpiX > 0) ? static_cast<int>(std::round((safeWmm / 25.4) * dpiX)) : pageW;
+    int targetH = (dpiY > 0) ? static_cast<int>(std::round((safeHmm / 25.4) * dpiY)) : pageH;
+    if (targetW <= 0) targetW = pageW;
+    if (targetH <= 0) targetH = pageH;
+
     bool allOk = true;
 
     for (int copy = 0; copy < safeCopies && allOk; ++copy) {
@@ -1052,7 +1087,29 @@ bool printVectorLabelPages(
                 break;
             }
 
-            bool drawn = renderBitmapBandedGdi(hdc, bmp, pageW, pageH, true, outError);
+            int imgW = static_cast<int>(bmp->GetWidth());
+            int imgH = static_cast<int>(bmp->GetHeight());
+            int boxW = std::min(pageW, targetW);
+            int boxH = std::min(pageH, targetH);
+            // If driver stock matches target label size within ~12%, fill printable area cleanly while keeping aspect ratio
+            if (std::abs(pageW - targetW) <= std::max(8, targetW / 8) &&
+                std::abs(pageH - targetH) <= std::max(8, targetH / 8)) {
+                boxW = pageW;
+                boxH = pageH;
+            }
+            double scale = (imgW > 0 && imgH > 0)
+                ? std::min(static_cast<double>(boxW) / imgW, static_cast<double>(boxH) / imgH)
+                : 1.0;
+            int drawW = std::max(1, static_cast<int>(imgW * scale + 0.5));
+            int drawH = std::max(1, static_cast<int>(imgH * scale + 0.5));
+
+            // Strictly dead-center on PHYSICAL label stock, compensating for printer driver hardware margins!
+            int destX = (physW - drawW) / 2 - physOffX;
+            int destY = (physH - drawH) / 2 - physOffY;
+            destX = std::max(0, std::min(destX, std::max(0, pageW - drawW)));
+            destY = std::max(0, std::min(destY, std::max(0, pageH - drawH)));
+
+            bool drawn = renderBitmapBandedGdiRect(hdc, bmp, destX, destY, drawW, drawH, true, outError);
             delete bmp;
             pStream->Release();
 

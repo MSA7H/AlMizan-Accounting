@@ -468,104 +468,323 @@
     return String(s || '').replace(/[^\x20-\x7E]/g, ' ').replace(/"/g, "'").replace(/\s+/g, ' ').trim();
   }
 
+  function uint8ToBase64(bytes) {
+    if (typeof Buffer !== 'undefined') return Buffer.from(bytes).toString('base64');
+    var bin = '';
+    var chunk = 8192;
+    for (var i = 0; i < bytes.length; i += chunk) {
+      var sub = bytes.subarray(i, Math.min(i + chunk, bytes.length));
+      bin += String.fromCharCode.apply(null, sub);
+    }
+    return btoa(bin);
+  }
+
   function buildTsplLabelCommand(opts) {
     var wMm = Math.max(20, Math.min(110, Number(opts.widthMm) || 50));
     var hMm = Math.max(15, Math.min(100, Number(opts.heightMm) || 30));
     var gapMm = Math.max(1, Math.min(10, Number(opts.gapMm) || 2));
     var density = Math.max(1, Math.min(15, Number(opts.density) || 10));
     var copies = Math.max(1, Math.min(500, Number(opts.copies) || 1));
+    var textScale = Math.max(0.65, Math.min(1.60, Number(opts.textScale) || 1.0));
+    var showCompany = opts.showCompany === true;
+    var showPrice = opts.showPrice === true;
     var dotsW = Math.round(wMm * 8);
     var dotsH = Math.round(hMm * 8);
 
     var sku = sanitizeTsplAscii(opts.sku || 'ALM-000101') || 'ALM-000101';
-    var title = sanitizeTsplAscii(opts.title || 'AL-MIZAN').slice(0, 26);
-    var price = sanitizeTsplAscii(opts.priceText || '').slice(0, 24);
+    var company = showCompany ? sanitizeTsplAscii(opts.companyName || '').slice(0, 26) : '';
+    var title = sanitizeTsplAscii(opts.title || opts.productName || 'AL-MIZAN').slice(0, 26);
+    var price = showPrice ? sanitizeTsplAscii(opts.priceText || '').slice(0, 24) : '';
+
+    var tsplFont = textScale >= 1.25 ? '3' : (textScale <= 0.80 ? '1' : '2');
+    var charW = tsplFont === '3' ? 16 : (tsplFont === '1' ? 8 : 12);
+    var lineH = tsplFont === '3' ? 24 : (tsplFont === '1' ? 14 : 20);
 
     // Center Code 128 horizontally based on module count
     var enc = encodeCode128B(sku);
-    var narrow = (enc.modules.length * 2 + 20 <= dotsW) ? 2 : 1;
+    var narrow = (enc.modules.length * 2 <= Math.floor(dotsW * 0.86)) ? 2 : 1;
     var bcWidth = enc.modules.length * narrow;
     var bcX = Math.max(8, Math.floor((dotsW - bcWidth) / 2));
     var bcH = Math.max(36, Math.min(92, Math.floor(dotsH * 0.42)));
-    var bcY = Math.max(28, Math.floor((dotsH - bcH) / 2) - 4);
+
+    var topCount = (company ? 1 : 0) + (title ? 1 : 0);
+    var topH = topCount * (lineH + 4);
+    var bottomH = 22 + (price ? (lineH + 6) : 0);
+    var totalH = topH + 6 + bcH + 6 + bottomH;
+    var curY = Math.max(4, Math.floor((dotsH - totalH) / 2));
 
     var lines = [
       'SIZE ' + wMm + ' mm,' + hMm + ' mm',
       'GAP ' + gapMm + ' mm,0 mm',
+      'SHIFT 0',
+      'OFFSET 0 mm',
+      'DIRECTION 1,0',
       'DENSITY ' + density,
       'SPEED 4',
-      'DIRECTION 1',
       'REFERENCE 0,0',
       'CLS'
     ];
-    if (title) {
-      var tx = Math.max(8, Math.floor((dotsW - title.length * 12) / 2));
-      lines.push('TEXT ' + tx + ',8,"2",0,1,1,"' + title + '"');
+    if (company) {
+      var cx = Math.max(8, Math.floor((dotsW - company.length * charW) / 2));
+      lines.push('TEXT ' + cx + ',' + curY + ',"' + tsplFont + '",0,1,1,"' + company + '"');
+      curY += lineH + 4;
     }
-    lines.push('BARCODE ' + bcX + ',' + bcY + ',"128",' + bcH + ',1,0,' + narrow + ',' + narrow + ',"' + sku + '"');
+    if (title) {
+      var tx = Math.max(8, Math.floor((dotsW - title.length * charW) / 2));
+      lines.push('TEXT ' + tx + ',' + curY + ',"' + tsplFont + '",0,1,1,"' + title + '"');
+      curY += lineH + 4;
+    }
+    var bcY = curY + 4;
+    lines.push('BARCODE ' + bcX + ',' + bcY + ',"128",' + bcH + ',2,0,' + narrow + ',' + narrow + ',"' + sku + '"');
     if (price) {
-      var py = Math.min(dotsH - 26, bcY + bcH + 26);
-      var px = Math.max(8, Math.floor((dotsW - price.length * 12) / 2));
-      lines.push('TEXT ' + px + ',' + py + ',"2",0,1,1,"' + price + '"');
+      var py = Math.min(dotsH - lineH - 4, bcY + bcH + 26);
+      var px = Math.max(8, Math.floor((dotsW - price.length * charW) / 2));
+      lines.push('TEXT ' + px + ',' + py + ',"' + tsplFont + '",0,1,1,"' + price + '"');
     }
     lines.push('PRINT ' + copies + ',1');
     return lines.join('\r\n') + '\r\n';
   }
 
-  // Render crisp Arabic + Code 128 thermal label to PNG Base64 (for Vector PDF/GDI Bridge printing)
-  function renderVectorLabelPngBase64(opts) {
-    if (typeof document === 'undefined') return '';
-    var wMm = Math.max(20, Math.min(110, Number(opts.widthMm) || 50));
-    var hMm = Math.max(15, Math.min(100, Number(opts.heightMm) || 30));
-    var dpi = 300;
-    var pxW = Math.round((wMm / 25.4) * dpi);
-    var pxH = Math.round((hMm / 25.4) * dpi);
-    var c = document.createElement('canvas');
-    c.width = pxW;
-    c.height = pxH;
+  // Unified dead-center Arabic + Code 128 label canvas renderer (matches Android v1.7.1 1:1)
+  function drawCenteredLabelToCanvas(c, opts) {
+    var pxW = c.width;
+    var pxH = c.height;
     var ctx = c.getContext('2d');
+    var textScale = Math.max(0.65, Math.min(1.60, Number(opts.textScale) || 1.0));
+    var showCompany = opts.showCompany === true;
+    var showPrice = opts.showPrice === true;
+    var company = showCompany ? String(opts.companyName || '').trim() : '';
+    var productName = String(opts.productName || opts.title || '').trim();
+    var priceText = showPrice ? String(opts.priceText || '').trim() : '';
+    var enc = encodeCode128B(opts.sku || 'ALM-000101');
+    var crispDots = opts.crispMonochrome === true;
+
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, pxW, pxH);
     ctx.fillStyle = '#000000';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    var pad = Math.round(pxW * 0.05);
-    var curY = Math.round(pxH * 0.14);
-    if (opts.companyName) {
-      ctx.font = 'bold ' + Math.max(14, Math.round(pxH * 0.10)) + 'px Tahoma, Arial, sans-serif';
-      ctx.fillText(String(opts.companyName).slice(0, 32), pxW / 2, curY, pxW - pad * 2);
-      curY += Math.round(pxH * 0.13);
+    var padX = Math.max(6, Math.round(pxW * 0.055));
+    var maxTextW = Math.max(32, pxW - padX * 2);
+
+    var topSpecs = [];
+    if (company) {
+      topSpecs.push({ text: company, targetPx: Math.max(11, Math.min(34, pxH * 0.088)) * textScale, minPx: 9, bold: false, mono: false });
     }
-    if (opts.productName) {
-      ctx.font = 'bold ' + Math.max(16, Math.round(pxH * 0.12)) + 'px Tahoma, Arial, sans-serif';
-      ctx.fillText(String(opts.productName).slice(0, 34), pxW / 2, curY, pxW - pad * 2);
-      curY += Math.round(pxH * 0.11);
+    if (productName) {
+      topSpecs.push({ text: productName, targetPx: Math.max(13, Math.min(44, pxH * (company ? 0.115 : 0.132))) * textScale, minPx: 10, bold: true, mono: false });
     }
 
-    var enc = encodeCode128B(opts.sku || 'ALM-000101');
-    var bcTop = curY;
-    var bcH = Math.max(40, Math.round(pxH * 0.34));
-    var availW = pxW - pad * 2;
-    var modW = availW / (enc.modules.length + 12);
-    var x0 = pad + 6 * modW;
-    for (var i = 0; i < enc.modules.length; i++) {
-      if (enc.modules[i]) {
-        ctx.fillRect(x0 + i * modW, bcTop, Math.ceil(modW), bcH);
+    var bottomSpecs = [];
+    bottomSpecs.push({ text: enc.text, targetPx: Math.max(11, Math.min(32, pxH * (priceText ? 0.085 : 0.102))) * textScale, minPx: 9, bold: !priceText, mono: true });
+    if (priceText) {
+      bottomSpecs.push({ text: priceText, targetPx: Math.max(13, Math.min(44, pxH * 0.125)) * textScale, minPx: 10, bold: true, mono: false });
+    }
+
+    function fontStr(spec, sz) {
+      return (spec.bold ? 'bold ' : '') + sz.toFixed(1) + 'px ' + (spec.mono ? 'Consolas, "Courier New", monospace' : 'Tahoma, Arial, sans-serif');
+    }
+
+    function measureGroup(specs, extraScale) {
+      var es = extraScale || 1.0;
+      return specs.map(function (sp) {
+        var minSz = Math.max(8, sp.minPx * Math.min(1, es));
+        var sz = Math.max(minSz, sp.targetPx * es);
+        ctx.font = fontStr(sp, sz);
+        while (sz > minSz && ctx.measureText(sp.text).width > maxTextW) {
+          sz -= 0.75;
+          ctx.font = fontStr(sp, sz);
+        }
+        return { spec: sp, sz: sz, boxH: sz * 1.18 };
+      });
+    }
+
+    var padY = Math.max(4, pxH * 0.045);
+    var lineGap = Math.max(2, pxH * 0.016);
+    var gapTop = Math.max(4, pxH * 0.032);
+    var gapBottom = Math.max(3, pxH * 0.025);
+    var minBarH = Math.max(28, pxH * 0.30);
+
+    function groupHeight(arr) {
+      var total = 0;
+      for (var i = 0; i < arr.length; i++) total += arr[i].boxH;
+      if (arr.length > 1) total += (arr.length - 1) * lineGap;
+      return total;
+    }
+
+    var mTop = measureGroup(topSpecs, 1.0);
+    var mBot = measureGroup(bottomSpecs, 1.0);
+    var topH = groupHeight(mTop);
+    var botH = groupHeight(mBot);
+    var maxTextBudget = Math.max(24, pxH - padY * 2 - gapTop - gapBottom - minBarH);
+    if (topH + botH > maxTextBudget && (topH + botH) > 0) {
+      var shrink = Math.max(0.45, Math.min(1.0, maxTextBudget / (topH + botH)));
+      mTop = measureGroup(topSpecs, shrink);
+      mBot = measureGroup(bottomSpecs, shrink);
+      topH = groupHeight(mTop);
+      botH = groupHeight(mBot);
+    }
+
+    var remainForBar = Math.max(minBarH, pxH - padY * 2 - topH - botH - gapTop - gapBottom);
+    var idealRatio = (!company && !priceText) ? 0.44 : 0.38;
+    var barH = Math.max(minBarH, Math.min(remainForBar, pxH * idealRatio));
+
+    var totalStackH = topH + gapTop + barH + gapBottom + botH;
+    var startY = Math.max(2, (pxH - totalStackH) / 2);
+
+    // 1. Top centered typography
+    var curY = startY;
+    for (var ti = 0; ti < mTop.length; ti++) {
+      var mt = mTop[ti];
+      ctx.font = fontStr(mt.spec, mt.sz);
+      ctx.fillText(mt.spec.text, pxW / 2, curY + mt.boxH / 2, maxTextW);
+      curY += mt.boxH + (ti < mTop.length - 1 ? lineGap : 0);
+    }
+
+    // 2. Center razor-sharp Code 128 bars (merged contiguous runs, symmetrically centered)
+    var barTop = Math.round(startY + topH + gapTop);
+    var barDrawH = Math.round(barH);
+    var mods = enc.modules;
+    if (crispDots) {
+      var narrow = 1;
+      for (var cand = 3; cand >= 1; cand--) {
+        if (mods.length * cand <= Math.floor(pxW * 0.86)) { narrow = cand; break; }
+      }
+      var exactW = mods.length * narrow;
+      var barLeft = Math.floor((pxW - exactW) / 2);
+      if (exactW <= pxW - 8) {
+        var idx = 0;
+        while (idx < mods.length) {
+          if (mods[idx]) {
+            var runStart = idx;
+            while (idx < mods.length && mods[idx]) idx++;
+            ctx.fillRect(barLeft + runStart * narrow, barTop, (idx - runStart) * narrow, barDrawH);
+          } else { idx++; }
+        }
+      } else {
+        var uW = pxW * 0.90;
+        var mW = uW / mods.length;
+        var sX = (pxW - uW) / 2;
+        var idx2 = 0;
+        while (idx2 < mods.length) {
+          if (mods[idx2]) {
+            var rs2 = idx2;
+            while (idx2 < mods.length && mods[idx2]) idx2++;
+            ctx.fillRect(sX + rs2 * mW, barTop, (idx2 - rs2) * mW, barDrawH);
+          } else { idx2++; }
+        }
+      }
+    } else {
+      var usableW = pxW * 0.86;
+      var modW = usableW / mods.length;
+      var startX = (pxW - usableW) / 2;
+      var idx3 = 0;
+      while (idx3 < mods.length) {
+        if (mods[idx3]) {
+          var rs3 = idx3;
+          while (idx3 < mods.length && mods[idx3]) idx3++;
+          ctx.fillRect(startX + rs3 * modW, barTop, (idx3 - rs3) * modW, barDrawH);
+        } else { idx3++; }
       }
     }
 
-    var skuY = bcTop + bcH + Math.round(pxH * 0.09);
-    ctx.font = 'bold ' + Math.max(13, Math.round(pxH * 0.095)) + 'px Consolas, monospace';
-    ctx.fillText(enc.text, pxW / 2, skuY, pxW - pad * 2);
-
-    if (opts.priceText) {
-      var priceY = Math.min(pxH - Math.round(pxH * 0.08), skuY + Math.round(pxH * 0.12));
-      ctx.font = 'bold ' + Math.max(15, Math.round(pxH * 0.115)) + 'px Tahoma, Arial, sans-serif';
-      ctx.fillText(String(opts.priceText), pxW / 2, priceY, pxW - pad * 2);
+    // 3. Bottom centered typography (SKU + optional Price)
+    var botCurY = barTop + barDrawH + gapBottom;
+    for (var bi = 0; bi < mBot.length; bi++) {
+      var mb = mBot[bi];
+      ctx.font = fontStr(mb.spec, mb.sz);
+      ctx.fillText(mb.spec.text, pxW / 2, botCurY + mb.boxH / 2, maxTextW);
+      botCurY += mb.boxH + (bi < mBot.length - 1 ? lineGap : 0);
     }
 
+    return { barcodeCode: enc.text, startY: startY, totalStackH: totalStackH };
+  }
+
+  function renderLabelPreviewToCanvas(canvas, opts) {
+    if (!canvas) return null;
+    var wMm = Math.max(20, Math.min(110, Number(opts.widthMm) || 50));
+    var hMm = Math.max(15, Math.min(100, Number(opts.heightMm) || 30));
+    canvas.width = Math.round(wMm * 8);
+    canvas.height = Math.round(hMm * 8);
+    var meta = drawCenteredLabelToCanvas(canvas, Object.assign({}, opts, { crispMonochrome: true }));
+    var ctx = canvas.getContext('2d');
+    ctx.strokeStyle = '#94A3B8';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(1, 1, canvas.width - 2, canvas.height - 2);
+    return meta;
+  }
+
+  // Render crisp dead-centered Arabic + Code 128 thermal label to PNG Base64 (for Vector PDF/GDI Bridge printing)
+  function renderVectorLabelPngBase64(opts) {
+    if (typeof document === 'undefined') return '';
+    var wMm = Math.max(20, Math.min(110, Number(opts.widthMm) || 50));
+    var hMm = Math.max(15, Math.min(100, Number(opts.heightMm) || 30));
+    var dpi = 300;
+    var c = document.createElement('canvas');
+    c.width = Math.round((wMm / 25.4) * dpi);
+    c.height = Math.round((hMm / 25.4) * dpi);
+    drawCenteredLabelToCanvas(c, Object.assign({}, opts, { crispMonochrome: false }));
     return c.toDataURL('image/png').replace(/^data:image\/png;base64,/, '');
+  }
+
+  // Build dead-centered 203 DPI 1-bit full-label TSPL2 BITMAP packet as Base64 (full Arabic + zero firmware shift!)
+  function buildCenteredTsplBitmapBase64(opts) {
+    if (typeof document === 'undefined') {
+      var fallback = buildTsplLabelCommand(opts);
+      var fbBytes = new Uint8Array(fallback.length);
+      for (var k = 0; k < fallback.length; k++) fbBytes[k] = fallback.charCodeAt(k) & 0xFF;
+      return uint8ToBase64(fbBytes);
+    }
+    var wMm = Math.max(20, Math.min(110, Number(opts.widthMm) || 50));
+    var hMm = Math.max(15, Math.min(100, Number(opts.heightMm) || 30));
+    var gapMm = Math.max(1, Math.min(10, Number(opts.gapMm) || 2));
+    var density = Math.max(1, Math.min(15, Number(opts.density) || 10));
+    var copies = Math.max(1, Math.min(500, Number(opts.copies) || 1));
+
+    var wDots = wMm * 8;
+    var hDots = hMm * 8;
+    var c = document.createElement('canvas');
+    c.width = wDots;
+    c.height = hDots;
+    drawCenteredLabelToCanvas(c, Object.assign({}, opts, { crispMonochrome: true }));
+
+    var ctx = c.getContext('2d');
+    var imgData = ctx.getImageData(0, 0, wDots, hDots).data;
+    var widthBytes = Math.ceil(wDots / 8);
+    var packed = new Uint8Array(widthBytes * hDots);
+    packed.fill(0xFF);
+    for (var y = 0; y < hDots; y++) {
+      var rowOff = y * widthBytes;
+      for (var x = 0; x < wDots; x++) {
+        var p = (y * wDots + x) * 4;
+        var lum = 0.299 * imgData[p] + 0.587 * imgData[p + 1] + 0.114 * imgData[p + 2];
+        if (lum < 165) {
+          packed[rowOff + (x >> 3)] &= ~(1 << (7 - (x & 7)));
+        }
+      }
+    }
+
+    var header =
+      'SIZE ' + wMm + ' mm,' + hMm + ' mm\r\n' +
+      'GAP ' + gapMm + ' mm,0 mm\r\n' +
+      'SHIFT 0\r\n' +
+      'OFFSET 0 mm\r\n' +
+      'DIRECTION 1,0\r\n' +
+      'DENSITY ' + density + '\r\n' +
+      'REFERENCE 0,0\r\n' +
+      'CLS\r\n' +
+      'BITMAP 0,0,' + widthBytes + ',' + hDots + ',0,';
+    var footer = '\r\nPRINT ' + copies + ',1\r\n';
+
+    var totalLen = header.length + packed.length + footer.length;
+    var out = new Uint8Array(totalLen);
+    var pos = 0;
+    for (var i = 0; i < header.length; i++) out[pos++] = header.charCodeAt(i) & 0xFF;
+    out.set(packed, pos);
+    pos += packed.length;
+    for (var j = 0; j < footer.length; j++) out[pos++] = footer.charCodeAt(j) & 0xFF;
+    return uint8ToBase64(out);
   }
 
   // =========================================================================
@@ -840,6 +1059,8 @@
     encodeCode128B: encodeCode128B,
     drawCode128ToCanvas: drawCode128ToCanvas,
     buildTsplLabelCommand: buildTsplLabelCommand,
+    buildCenteredTsplBitmapBase64: buildCenteredTsplBitmapBase64,
+    renderLabelPreviewToCanvas: renderLabelPreviewToCanvas,
     renderVectorLabelPngBase64: renderVectorLabelPngBase64,
     renderInvoiceA4PngBase64: renderInvoiceA4PngBase64
   };

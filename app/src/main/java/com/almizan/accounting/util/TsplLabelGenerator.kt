@@ -13,12 +13,14 @@ data class TsplLabelSpec(
     val gapMm: Int = 2,
     val density: Int = 10,
     val copies: Int = 1,
-    val showCompanyName: Boolean = true,
-    val showPrice: Boolean = true
+    val showCompanyName: Boolean = false,
+    val showPrice: Boolean = false,
+    val textScale: Float = 1.0f
 ) {
     val safeWidthMm: Int get() = widthMm.coerceIn(20, 110)
     val safeHeightMm: Int get() = heightMm.coerceIn(15, 100)
     val safeGapMm: Int get() = gapMm.coerceIn(1, 10)
+    val safeTextScale: Float get() = textScale.coerceIn(0.65f, 1.60f)
     val dotsPerMm: Int get() = 8 // Standard 203 DPI thermal barcode printers (Xprinter, TSC, Gprinter, Rongta)
     val widthDots: Int get() = safeWidthMm * dotsPerMm
     val heightDots: Int get() = safeHeightMm * dotsPerMm
@@ -206,9 +208,82 @@ object TsplCommandBuilder {
     }
 
     /**
-     * Builds a complete center-aligned TSPL2 hybrid packet:
-     * - Top Arabic BITMAP strip (Company Name + Product Name), centered horizontally & vertically
-     * - Center native TSPL BARCODE 128 (humanReadable=0 so digits are rendered cleanly & centered in bottom strip)
+     * Trims any leading/trailing white (false) padding modules so horizontal centering is measured
+     * strictly from the outermost black bar to the outermost black bar.
+     */
+    fun trimModuleQuietZone(modules: BooleanArray): BooleanArray {
+        if (modules.isEmpty()) return modules
+        var first = 0
+        while (first < modules.size && !modules[first]) first++
+        if (first >= modules.size) return BooleanArray(0)
+        var last = modules.size - 1
+        while (last > first && !modules[last]) last--
+        return if (first == 0 && last == modules.size - 1) modules else modules.copyOfRange(first, last + 1)
+    }
+
+    /**
+     * Picks the crispest integer dot width per module (1..3) for an exact Code 128 module sequence
+     * and computes exact centered horizontal X in dots so left & right quiet zones match within <= 1 dot.
+     */
+    fun computeExactCenteredBitmapBarMetrics(widthDots: Int, moduleCount: Int): CenteredBarcodeMetrics {
+        val safeModules = moduleCount.coerceAtLeast(1)
+        val maxUsableWidth = (widthDots * 0.86).toInt().coerceAtLeast(48)
+        var chosenNarrow = 1
+        for (candidate in 3 downTo 1) {
+            if (safeModules * candidate <= maxUsableWidth) {
+                chosenNarrow = candidate
+                break
+            }
+        }
+        val barWidth = (safeModules * chosenNarrow).coerceAtMost((widthDots - 8).coerceAtLeast(32))
+        val barcodeX = ((widthDots - barWidth) / 2).coerceAtLeast(4)
+        return CenteredBarcodeMetrics(
+            narrowDots = chosenNarrow,
+            estimatedModules = safeModules,
+            barWidthDots = barWidth,
+            barcodeX = barcodeX
+        )
+    }
+
+    /**
+     * Builds a complete TSPL2 full-label 1-bit BITMAP packet with explicit hardware origin reset
+     * (SHIFT 0, OFFSET 0 mm, DIRECTION 1,0, REFERENCE 0,0) so every thermal printer (Xprinter,
+     * TSC, Gprinter, Rongta) prints strictly dead-centered with zero firmware barcode-width drift.
+     */
+    fun buildCenteredFullBitmapLabelPacket(
+        spec: TsplLabelSpec,
+        widthDots: Int,
+        heightDots: Int,
+        packedBits: ByteArray
+    ): ByteArray {
+        val out = ByteArrayOutputStream()
+        val safeCopies = spec.copies.coerceIn(1, 200)
+        val safeDensity = spec.density.coerceIn(1, 15)
+        val header = buildString {
+            append("SIZE ${spec.safeWidthMm} mm,${spec.safeHeightMm} mm\r\n")
+            append("GAP ${spec.safeGapMm} mm,0 mm\r\n")
+            append("SHIFT 0\r\n")
+            append("OFFSET 0 mm\r\n")
+            append("DIRECTION 1,0\r\n")
+            append("DENSITY $safeDensity\r\n")
+            append("REFERENCE 0,0\r\n")
+            append("CLS\r\n")
+        }
+        out.write(header.toByteArray(Charsets.US_ASCII))
+        if (widthDots > 0 && heightDots > 0 && packedBits.isNotEmpty()) {
+            val bitmapX = ((spec.widthDots - widthDots) / 2).coerceAtLeast(0)
+            val bitmapY = ((spec.heightDots - heightDots) / 2).coerceAtLeast(0)
+            out.write(buildBitmapChunkCommand(bitmapX, bitmapY, widthDots, heightDots, packedBits))
+        }
+        out.write("PRINT $safeCopies,1\r\n".toByteArray(Charsets.US_ASCII))
+        return out.toByteArray()
+    }
+
+    /**
+     * Builds a complete center-aligned TSPL2 hybrid packet (kept for protocol compatibility):
+     * - Hardware origin reset (SHIFT 0, OFFSET 0 mm, REFERENCE 0,0)
+     * - Top Arabic BITMAP strip (Company Name + Product Name)
+     * - Center native TSPL BARCODE 128
      * - Bottom Arabic+Monospace BITMAP strip (Centered Code128 digits + Formatted Price)
      */
     fun buildHybridLabelPacket(
@@ -232,7 +307,9 @@ object TsplCommandBuilder {
         val header = buildString {
             append("SIZE ${spec.safeWidthMm} mm,${spec.safeHeightMm} mm\r\n")
             append("GAP ${spec.safeGapMm} mm,0 mm\r\n")
-            append("DIRECTION 1\r\n")
+            append("SHIFT 0\r\n")
+            append("OFFSET 0 mm\r\n")
+            append("DIRECTION 1,0\r\n")
             append("DENSITY $safeDensity\r\n")
             append("REFERENCE 0,0\r\n")
             append("CLS\r\n")
@@ -262,7 +339,9 @@ object TsplCommandBuilder {
 }
 
 /**
- * Android Canvas-based Arabic RTL renderer for TSPL2 barcode labels + WYSIWYG center-aligned UI preview.
+ * Android Canvas-based Arabic RTL renderer for TSPL2 barcode labels + pixel-identical WYSIWYG preview.
+ * Renders the entire label (text + razor-sharp integer-dot Code 128 barcode) as one unified,
+ * strictly dead-centered 1-bit monochrome bitmap so physical thermal output matches the preview 1:1.
  */
 object TsplLabelRenderer {
 
@@ -278,43 +357,38 @@ object TsplLabelRenderer {
 
     private data class StripLine(
         val text: String,
-        val sizePx: Float,
+        val targetPx: Float,
+        val minPx: Float,
         val bold: Boolean,
         val monospace: Boolean = false
     )
 
-    private fun renderTextStripBitmap(
-        widthDots: Int,
-        heightDots: Int,
-        lines: List<StripLine>
-    ): Bitmap {
-        val safeW = widthDots.coerceAtLeast(16)
-        val safeH = heightDots.coerceAtLeast(8)
-        val bmp = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        canvas.drawColor(Color.WHITE)
+    private data class MeasuredStripLine(
+        val line: StripLine,
+        val fittedPx: Float,
+        val ascent: Float,
+        val descent: Float,
+        val boxH: Float
+    )
 
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.BLACK
-            textAlign = Paint.Align.CENTER
+    private fun measureStripLine(
+        paint: Paint,
+        line: StripLine,
+        maxWidthPx: Float,
+        extraScale: Float = 1f
+    ): MeasuredStripLine {
+        val family = if (line.monospace) Typeface.MONOSPACE else Typeface.DEFAULT
+        paint.typeface = Typeface.create(family, if (line.bold) Typeface.BOLD else Typeface.NORMAL)
+        val minSz = (line.minPx * extraScale.coerceAtMost(1f)).coerceAtLeast(9f)
+        var sz = (line.targetPx * extraScale).coerceAtLeast(minSz)
+        paint.textSize = sz
+        while (sz > minSz && paint.measureText(line.text) > maxWidthPx) {
+            sz -= 0.75f
+            paint.textSize = sz
         }
-
-        val step = safeH.toFloat() / lines.size.coerceAtLeast(1)
-        lines.forEachIndexed { idx, line ->
-            val family = if (line.monospace) Typeface.MONOSPACE else Typeface.DEFAULT
-            paint.typeface = Typeface.create(family, if (line.bold) Typeface.BOLD else Typeface.NORMAL)
-            var s = line.sizePx.coerceAtMost(step * 0.88f)
-            paint.textSize = s
-            val maxW = (safeW - 14).coerceAtLeast(40)
-            while (paint.measureText(line.text) > maxW && s > 10f) {
-                s -= 1f
-                paint.textSize = s
-            }
-            val fm = paint.fontMetrics
-            val centerY = step * idx + step / 2f - (fm.ascent + fm.descent) / 2f
-            canvas.drawText(line.text, safeW / 2f, centerY, paint)
-        }
-        return bmp
+        val fm = paint.fontMetrics
+        val boxH = ((fm.descent - fm.ascent) * 1.06f).coerceAtLeast(sz * 1.05f)
+        return MeasuredStripLine(line, sz, fm.ascent, fm.descent, boxH)
     }
 
     private fun bitmapToTsplBits(bmp: Bitmap): ByteArray {
@@ -349,78 +423,179 @@ object TsplLabelRenderer {
     ): RenderedTsplLabel {
         val w = spec.widthDots
         val h = spec.heightDots
-        val barcodeCode = TsplCommandBuilder.sanitizeCode128(rawSku, productId)
+        val wf = w.toFloat()
+        val hf = h.toFloat()
+        val textScale = spec.safeTextScale
+
+        val (barcodeCode, rawModules) = VectorLabelMath.encodeCode128VectorModules(rawSku, productId)
+        val trimmedModules = TsplCommandBuilder.trimModuleQuietZone(rawModules)
+        val barMetrics = TsplCommandBuilder.computeExactCenteredBitmapBarMetrics(w, trimmedModules.size)
+
         val hasCompany = spec.showCompanyName && companyName.isNotBlank()
         val hasPrice = spec.showPrice && priceFormatted.isNotBlank()
 
-        val layout = TsplCommandBuilder.computeCenteredVerticalLayout(
-            heightDots = h,
-            hasCompanyLine = hasCompany,
-            hasPriceLine = hasPrice
-        )
-        val barMetrics = TsplCommandBuilder.computeCenteredBarcodeMetrics(w, barcodeCode)
-
-        // Top centered lines (Company + Product)
-        val topLines = mutableListOf<StripLine>()
-        if (hasCompany) {
-            topLines.add(StripLine(companyName, (w * 0.048f).coerceIn(13f, 24f), bold = false))
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            textAlign = Paint.Align.CENTER
         }
-        topLines.add(StripLine(productName, (w * 0.060f).coerceIn(15f, 30f), bold = true))
-
-        val topBmp = renderTextStripBitmap(w, layout.topHeight, topLines)
-        val topBits = bitmapToTsplBits(topBmp)
-
-        // Bottom centered lines (Code128 text + optional Price) — guaranteed exact horizontal center on all printers
-        val bottomLines = mutableListOf<StripLine>()
-        bottomLines.add(StripLine(barcodeCode, (w * 0.044f).coerceIn(12f, 21f), bold = false, monospace = true))
-        if (hasPrice) {
-            bottomLines.add(StripLine(priceFormatted, (w * 0.068f).coerceIn(16f, 34f), bold = true))
+        val barPaint = Paint().apply {
+            isAntiAlias = false // Pure razor-sharp 1-bit dots with zero fuzzy edges
+            color = Color.BLACK
+            style = Paint.Style.FILL
         }
-        val bottomBmp = renderTextStripBitmap(w, layout.bottomHeight, bottomLines)
-        val bottomBits = bitmapToTsplBits(bottomBmp)
 
-        val tsplBytes = TsplCommandBuilder.buildHybridLabelPacket(
-            spec = spec,
-            barcodeValue = barcodeCode,
-            topBitmapWidth = w,
-            topBitmapHeight = layout.topHeight,
-            topPackedBits = topBits,
-            bottomBitmapY = layout.bottomY,
-            bottomBitmapWidth = w,
-            bottomBitmapHeight = layout.bottomHeight,
-            bottomPackedBits = bottomBits,
-            barcodeY = layout.barcodeY,
-            barcodeHeight = layout.barcodeHeight,
-            topBitmapY = layout.topY,
-            humanReadableMode = 0
-        )
+        val padX = (wf * 0.055f).coerceAtLeast(8f)
+        val maxTextW = (wf - padX * 2f).coerceAtLeast(48f)
 
-        // Compose WYSIWYG centered preview bitmap for Android UI
-        val preview = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(preview)
+        // Build only the active text lines, scaled cleanly by spec.safeTextScale
+        val topSpecs = buildList {
+            if (hasCompany) {
+                add(
+                    StripLine(
+                        text = companyName.trim(),
+                        targetPx = (hf * 0.088f).coerceIn(13f, 28f) * textScale,
+                        minPx = 10f,
+                        bold = false
+                    )
+                )
+            }
+            add(
+                StripLine(
+                    text = productName.trim(),
+                    targetPx = (hf * (if (hasCompany) 0.115f else 0.132f)).coerceIn(16f, 38f) * textScale,
+                    minPx = 11f,
+                    bold = true
+                )
+            )
+        }
+
+        val bottomSpecs = buildList {
+            add(
+                StripLine(
+                    text = barcodeCode,
+                    targetPx = (hf * (if (hasPrice) 0.085f else 0.102f)).coerceIn(12f, 28f) * textScale,
+                    minPx = 10f,
+                    bold = !hasPrice,
+                    monospace = true
+                )
+            )
+            if (hasPrice) {
+                add(
+                    StripLine(
+                        text = priceFormatted.trim(),
+                        targetPx = (hf * 0.125f).coerceIn(16f, 38f) * textScale,
+                        minPx = 11f,
+                        bold = true
+                    )
+                )
+            }
+        }
+
+        val padY = (hf * 0.045f).coerceIn(6f, 16f)
+        val lineGap = (hf * 0.016f).coerceIn(2f, 6f)
+        val gapAboveBar = (hf * 0.032f).coerceIn(4f, 11f)
+        val gapBelowBar = (hf * 0.025f).coerceIn(3f, 9f)
+        val minBarH = (hf * 0.30f).coerceAtLeast(32f)
+
+        var measuredTop = topSpecs.map { measureStripLine(textPaint, it, maxTextW) }
+        var measuredBottom = bottomSpecs.map { measureStripLine(textPaint, it, maxTextW) }
+
+        fun stackH(lines: List<MeasuredStripLine>): Float =
+            lines.sumOf { it.boxH.toDouble() }.toFloat() + (lines.size - 1).coerceAtLeast(0) * lineGap
+
+        var topTotalH = stackH(measuredTop)
+        var bottomTotalH = stackH(measuredBottom)
+        val maxTextBudget = (hf - padY * 2f - gapAboveBar - gapBelowBar - minBarH).coerceAtLeast(28f)
+        if (topTotalH + bottomTotalH > maxTextBudget && (topTotalH + bottomTotalH) > 0f) {
+            val shrink = (maxTextBudget / (topTotalH + bottomTotalH)).coerceIn(0.45f, 1f)
+            measuredTop = topSpecs.map { measureStripLine(textPaint, it, maxTextW, shrink) }
+            measuredBottom = bottomSpecs.map { measureStripLine(textPaint, it, maxTextW, shrink) }
+            topTotalH = stackH(measuredTop)
+            bottomTotalH = stackH(measuredBottom)
+        }
+
+        val remainingForBar = (hf - padY * 2f - topTotalH - bottomTotalH - gapAboveBar - gapBelowBar).coerceAtLeast(minBarH)
+        val idealBarRatio = if (!hasCompany && !hasPrice) 0.44f else 0.38f
+        val barH = (hf * idealBarRatio).coerceIn(minBarH, remainingForBar)
+
+        val totalStackH = topTotalH + gapAboveBar + barH + gapBelowBar + bottomTotalH
+        val startY = ((hf - totalStackH) / 2f).coerceAtLeast(2f)
+
+        // Render unified dead-centered full-label monochrome canvas
+        val fullBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(fullBmp)
         canvas.drawColor(Color.WHITE)
-        canvas.drawBitmap(topBmp, 0f, layout.topY.toFloat(), null)
 
-        val previewBarW = barMetrics.barWidthDots.coerceIn(60, (w - 16).coerceAtLeast(60))
-        val previewBarX = ((w - previewBarW) / 2f).coerceAtLeast(8f)
-        val realBars = QrCodeGenerator.generateCode128Bitmap(barcodeCode, previewBarW, layout.barcodeHeight)
-        if (realBars != null) {
-            canvas.drawBitmap(realBars, previewBarX, layout.barcodeY.toFloat(), null)
-            realBars.recycle()
+        // 1. Top centered text
+        var cursorY = startY
+        measuredTop.forEachIndexed { idx, m ->
+            val family = if (m.line.monospace) Typeface.MONOSPACE else Typeface.DEFAULT
+            textPaint.typeface = Typeface.create(family, if (m.line.bold) Typeface.BOLD else Typeface.NORMAL)
+            textPaint.textSize = m.fittedPx
+            val baseline = cursorY + (m.boxH - (m.ascent + m.descent)) / 2f
+            canvas.drawText(m.line.text, wf / 2f, baseline, textPaint)
+            cursorY += m.boxH + if (idx < measuredTop.lastIndex) lineGap else 0f
         }
 
-        canvas.drawBitmap(bottomBmp, 0f, layout.bottomY.toFloat(), null)
+        // 2. Center crisp 1-bit Code 128 bars (exact integer dot width when fitting, zero firmware drift)
+        val barTop = startY + topTotalH + gapAboveBar
+        val barBottom = barTop + barH
+        val narrow = barMetrics.narrowDots
+        if (trimmedModules.isNotEmpty() && trimmedModules.size * narrow <= w - 8) {
+            val exactBarW = trimmedModules.size * narrow
+            val barLeft = (w - exactBarW) / 2
+            var i = 0
+            while (i < trimmedModules.size) {
+                if (trimmedModules[i]) {
+                    val runStart = i
+                    while (i < trimmedModules.size && trimmedModules[i]) i++
+                    canvas.drawRect(
+                        (barLeft + runStart * narrow).toFloat(),
+                        barTop,
+                        (barLeft + i * narrow).toFloat(),
+                        barBottom,
+                        barPaint
+                    )
+                } else {
+                    i++
+                }
+            }
+        } else {
+            val vecBars = VectorLabelMath.computeCenteredVectorBars(wf, trimmedModules, quietZoneRatio = 0.05f)
+            for (b in vecBars) {
+                canvas.drawRect(b.leftPt, barTop, b.rightPt, barBottom, barPaint)
+            }
+        }
 
-        // Subtle label boundary outline
+        // 3. Bottom centered text (SKU + optional Price)
+        var bottomCursorY = barBottom + gapBelowBar
+        measuredBottom.forEachIndexed { idx, m ->
+            val family = if (m.line.monospace) Typeface.MONOSPACE else Typeface.DEFAULT
+            textPaint.typeface = Typeface.create(family, if (m.line.bold) Typeface.BOLD else Typeface.NORMAL)
+            textPaint.textSize = m.fittedPx
+            val baseline = bottomCursorY + (m.boxH - (m.ascent + m.descent)) / 2f
+            canvas.drawText(m.line.text, wf / 2f, baseline, textPaint)
+            bottomCursorY += m.boxH + if (idx < measuredBottom.lastIndex) lineGap else 0f
+        }
+
+        val packedBits = bitmapToTsplBits(fullBmp)
+        val tsplBytes = TsplCommandBuilder.buildCenteredFullBitmapLabelPacket(
+            spec = spec,
+            widthDots = w,
+            heightDots = h,
+            packedBits = packedBits
+        )
+
+        // Build exact WYSIWYG preview (copy of fullBmp + subtle label edge border for UI only)
+        val preview = fullBmp.copy(Bitmap.Config.ARGB_8888, true)
+        fullBmp.recycle()
+        val previewCanvas = Canvas(preview)
         val borderPaint = Paint().apply {
             color = Color.parseColor("#CBD5E1")
             style = Paint.Style.STROKE
             strokeWidth = 2f
         }
-        canvas.drawRect(1f, 1f, w - 1f, h - 1f, borderPaint)
-
-        topBmp.recycle()
-        bottomBmp.recycle()
+        previewCanvas.drawRect(1f, 1f, w - 1f, h - 1f, borderPaint)
 
         return RenderedTsplLabel(
             tsplBytes = tsplBytes,

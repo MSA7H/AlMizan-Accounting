@@ -47,7 +47,7 @@ fun BarcodePrintDialog(
     product: ProductEntity,
     settings: CompanySettingsEntity,
     initialCopies: Int = 1,
-    onSaveDefaultSize: ((widthMm: Int, heightMm: Int, gapMm: Int, algorithm: String) -> Unit)? = null,
+    onSaveDefaultSize: ((widthMm: Int, heightMm: Int, gapMm: Int, algorithm: String, textScale: Float) -> Unit)? = null,
     onDismiss: () -> Unit,
     onMessage: (String) -> Unit
 ) {
@@ -61,8 +61,12 @@ fun BarcodePrintDialog(
     var heightText by remember { mutableStateOf(settings.labelHeightMm.coerceIn(15, 100).toString()) }
     var gapText by remember { mutableStateOf(settings.labelGapMm.coerceIn(1, 10).toString()) }
     var copiesText by remember { mutableStateOf(initialCopies.coerceAtLeast(1).toString()) }
-    var showCompany by remember { mutableStateOf(true) }
-    var showPrice by remember { mutableStateOf(true) }
+    var textScale by remember(settings.labelTextScale) {
+        mutableStateOf(settings.labelTextScale.coerceIn(0.65f, 1.60f))
+    }
+    // مقفول افتراضياً: لا يُطبع اسم المحل أو السعر إلا إذا فتحه المستخدم يدوياً
+    var showCompany by remember { mutableStateOf(false) }
+    var showPrice by remember { mutableStateOf(false) }
     var useWholesalePrice by remember { mutableStateOf(false) }
     var useSecondaryCurrency by remember { mutableStateOf(false) }
     var isPrinting by remember { mutableStateOf(false) }
@@ -70,6 +74,8 @@ fun BarcodePrintDialog(
     val widthMm = (widthText.toIntOrNull() ?: settings.labelWidthMm).coerceIn(20, 110)
     val heightMm = (heightText.toIntOrNull() ?: settings.labelHeightMm).coerceIn(15, 100)
     val gapMm = (gapText.toIntOrNull() ?: settings.labelGapMm).coerceIn(1, 10)
+    val safeTextScale = textScale.coerceIn(0.65f, 1.60f)
+    val textScalePct = kotlin.math.round(safeTextScale * 100f).toInt()
 
     val selectedBasePrice = if (useWholesalePrice && product.wholesalePrice > 0.0) product.wholesalePrice else product.salePrice
     val displayPrice = remember(selectedBasePrice, useSecondaryCurrency, settings) {
@@ -94,7 +100,8 @@ fun BarcodePrintDialog(
         density = settings.labelDensity.coerceIn(1, 15),
         copies = copies,
         showCompanyName = showCompany,
-        showPrice = showPrice
+        showPrice = showPrice,
+        textScale = safeTextScale
     )
 
     val isVectorPdf = activeAlgorithm == LabelPrintAlgorithm.VECTOR_PDF
@@ -217,7 +224,7 @@ fun BarcodePrintDialog(
                                 modifier = Modifier.size(13.dp)
                             )
                             Text(
-                                if (isVectorPdf) "متجهي حاد" else "توسيط تلقائي",
+                                "منتصف تام 100%",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (isVectorPdf) InfoBlue else EmeraldPrimary,
                                 fontWeight = FontWeight.Bold
@@ -248,9 +255,9 @@ fun BarcodePrintDialog(
 
                 Text(
                     text = if (vectorRendered != null) {
-                        "Code128: ${vectorRendered.barcodeCode} | أبعاد متجهية: ${vectorRendered.pageWidthPt}×${vectorRendered.pageHeightPt} pt | ${vectorRendered.vectorBarCount} عمود هندسي"
+                        "Code128: ${vectorRendered.barcodeCode} | نص ${textScalePct}% | ${vectorRendered.pageWidthPt}×${vectorRendered.pageHeightPt} pt | توسيط تام"
                     } else if (tsplRendered != null) {
-                        "Code128: ${tsplRendered.barcodeCode} | TSPL: ${tsplRendered.tsplBytes.size} بايت | X=${tsplRendered.barcodeMetrics.barcodeX}"
+                        "Code128: ${tsplRendered.barcodeCode} | نص ${textScalePct}% | TSPL نقطي موحّد (${tsplRendered.tsplBytes.size} بايت)"
                     } else "",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -285,26 +292,6 @@ fun BarcodePrintDialog(
                     )
                 }
 
-                val hasPrefDiff = widthMm != settings.labelWidthMm ||
-                    heightMm != settings.labelHeightMm ||
-                    gapMm != settings.labelGapMm ||
-                    activeAlgorithm != LabelPrintAlgorithm.normalize(settings.labelPrintAlgorithm)
-
-                if (onSaveDefaultSize != null && hasPrefDiff) {
-                    OutlinedButton(
-                        onClick = { onSaveDefaultSize(widthMm, heightMm, gapMm, activeAlgorithm) },
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(vertical = 4.dp, horizontal = 8.dp)
-                    ) {
-                        Icon(Icons.Default.BookmarkAdded, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "تثبيت (${widthMm}×${heightMm} مم • ${LabelPrintAlgorithm.shortBadgeAr(activeAlgorithm)}) كافتراضي",
-                            style = MaterialTheme.typography.labelMedium
-                        )
-                    }
-                }
-
                 // Quick Preset Label Sizes
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(TsplLabelRenderer.presetSizes) { (w, h) ->
@@ -319,40 +306,133 @@ fun BarcodePrintDialog(
                     }
                 }
 
-                // Copies & Price Currency
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = copiesText,
-                        onValueChange = { if (it.length <= 3) copiesText = it.filter { ch -> ch.isDigit() } },
-                        label = { Text("عدد النسخ") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    FilterChip(
-                        selected = !useSecondaryCurrency,
-                        onClick = { useSecondaryCurrency = false },
-                        label = { Text(settings.baseCurrency) }
-                    )
-                    FilterChip(
-                        selected = useSecondaryCurrency,
-                        onClick = { useSecondaryCurrency = true },
-                        label = { Text(settings.secondaryCurrency) }
-                    )
+                // Text Size Control (Slider + Quick Presets)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "حجم النص على الملصق",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = EmeraldPrimary.copy(alpha = 0.14f)
+                            ) {
+                                Text(
+                                    "${textScalePct}%",
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = EmeraldDeep
+                                )
+                            }
+                        }
+                        Slider(
+                            value = safeTextScale,
+                            onValueChange = { textScale = (kotlin.math.round(it * 20f) / 20f).coerceIn(0.65f, 1.60f) },
+                            valueRange = 0.65f..1.60f,
+                            steps = 18
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val textPresets = listOf(
+                                0.80f to "صغير 80%",
+                                1.00f to "متوسط 100%",
+                                1.25f to "كبير 125%",
+                                1.50f to "أكبر 150%"
+                            )
+                            items(textPresets) { (presetVal, presetLabel) ->
+                                FilterChip(
+                                    selected = kotlin.math.abs(safeTextScale - presetVal) < 0.03f,
+                                    onClick = { textScale = presetVal },
+                                    label = { Text(presetLabel, style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
+                    }
                 }
 
+                val hasPrefDiff = widthMm != settings.labelWidthMm ||
+                    heightMm != settings.labelHeightMm ||
+                    gapMm != settings.labelGapMm ||
+                    activeAlgorithm != LabelPrintAlgorithm.normalize(settings.labelPrintAlgorithm) ||
+                    kotlin.math.abs(safeTextScale - settings.labelTextScale.coerceIn(0.65f, 1.60f)) > 0.02f
+
+                if (onSaveDefaultSize != null && hasPrefDiff) {
+                    OutlinedButton(
+                        onClick = { onSaveDefaultSize(widthMm, heightMm, gapMm, activeAlgorithm, safeTextScale) },
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(vertical = 4.dp, horizontal = 8.dp)
+                    ) {
+                        Icon(Icons.Default.BookmarkAdded, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "تثبيت (${widthMm}×${heightMm} مم • نص ${textScalePct}% • ${LabelPrintAlgorithm.shortBadgeAr(activeAlgorithm)}) كافتراضي",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+
+                // Copies
+                OutlinedTextField(
+                    value = copiesText,
+                    onValueChange = { if (it.length <= 3) copiesText = it.filter { ch -> ch.isDigit() } },
+                    label = { Text("عدد النسخ") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                // Locked OFF by default unless user explicitly unlocks/enables them
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("إظهار اسم الشركة", style = MaterialTheme.typography.bodySmall)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("إظهار اسم المحل / الشركة", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (showCompany) "مفعّل لهذا الملصق" else "مقفول افتراضياً",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Switch(checked = showCompany, onCheckedChange = { showCompany = it })
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("إظهار السعر", style = MaterialTheme.typography.bodySmall)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("إظهار السعر على الملصق", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (showPrice) "مفعّل: $displayPrice" else "مقفول افتراضياً",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Switch(checked = showPrice, onCheckedChange = { showPrice = it })
                 }
-                if (showPrice && product.wholesalePrice > 0.0) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = !useWholesalePrice, onClick = { useWholesalePrice = false }, label = { Text("سعر المفرد") })
-                        FilterChip(selected = useWholesalePrice, onClick = { useWholesalePrice = true }, label = { Text("سعر الجملة") })
+                if (showPrice) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        FilterChip(
+                            selected = !useSecondaryCurrency,
+                            onClick = { useSecondaryCurrency = false },
+                            label = { Text(settings.baseCurrency) }
+                        )
+                        FilterChip(
+                            selected = useSecondaryCurrency,
+                            onClick = { useSecondaryCurrency = true },
+                            label = { Text(settings.secondaryCurrency) }
+                        )
+                        if (product.wholesalePrice > 0.0) {
+                            FilterChip(selected = !useWholesalePrice, onClick = { useWholesalePrice = false }, label = { Text("مفرد") })
+                            FilterChip(selected = useWholesalePrice, onClick = { useWholesalePrice = true }, label = { Text("جملة") })
+                        }
                     }
                 }
 

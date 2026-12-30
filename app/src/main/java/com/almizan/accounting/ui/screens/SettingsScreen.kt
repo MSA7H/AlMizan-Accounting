@@ -115,6 +115,7 @@ fun SettingsScreen(
     var labelGapText by remember(s) { mutableStateOf(s.labelGapMm.toString()) }
     var labelDensityText by remember(s) { mutableStateOf(s.labelDensity.toString()) }
     var labelPrintAlgorithm by remember(s) { mutableStateOf(LabelPrintAlgorithm.normalize(s.labelPrintAlgorithm)) }
+    var labelTextScale by remember(s) { mutableStateOf(s.labelTextScale.coerceIn(0.65f, 1.60f)) }
 
     // Professional Invoice A4 PDF & Bridge Customization state
     var bridgeMonochromeOnly by remember(s) { mutableStateOf(s.bridgeMonochromeOnly) }
@@ -174,6 +175,7 @@ fun SettingsScreen(
         labelGapMm = labelGapText.toIntOrNull()?.coerceIn(1, 10) ?: 2,
         labelDensity = labelDensityText.toIntOrNull()?.coerceIn(1, 15) ?: 10,
         labelPrintAlgorithm = LabelPrintAlgorithm.normalize(labelPrintAlgorithm),
+        labelTextScale = labelTextScale.coerceIn(0.65f, 1.60f),
         qrChannelLabel = qrChannelLabel.trim().ifBlank { "قناة التلغرام" },
         qrChannelUrl = AccountingCalculator.normalizeChannelUrl(qrChannelUrl),
         showQrOnInvoices = showQrOnInvoices,
@@ -858,6 +860,49 @@ fun SettingsScreen(
                             OutlinedTextField(value = labelDensityText, onValueChange = { labelDensityText = it.filter { c -> c.isDigit() } }, label = { Text("الكثافة") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.weight(0.9f))
                         }
 
+                        // Default Label Text Size Control (v1.7.1)
+                        val labelScalePct = kotlin.math.round(labelTextScale.coerceIn(0.65f, 1.60f) * 100f).toInt()
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("حجم النص الافتراضي على الملصق", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                    StatusBadge("${labelScalePct}%", EmeraldPrimary)
+                                }
+                                Slider(
+                                    value = labelTextScale.coerceIn(0.65f, 1.60f),
+                                    onValueChange = { if (isAdmin) labelTextScale = (kotlin.math.round(it * 20f) / 20f).coerceIn(0.65f, 1.60f) },
+                                    valueRange = 0.65f..1.60f,
+                                    steps = 18
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    val presets = listOf(
+                                        0.80f to "صغير 80%",
+                                        1.00f to "متوسط 100%",
+                                        1.25f to "كبير 125%",
+                                        1.50f to "أكبر 150%"
+                                    )
+                                    items(presets) { (v, lbl) ->
+                                        FilterChip(
+                                            selected = kotlin.math.abs(labelTextScale - v) < 0.03f,
+                                            onClick = { if (isAdmin) labelTextScale = v },
+                                            label = { Text(lbl) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 enabled = !bridgeBusy && bridgeHost.isNotBlank(),
@@ -869,9 +914,19 @@ fun SettingsScreen(
                                     val hMm = labelHeightText.toIntOrNull()?.coerceIn(15, 100) ?: 30
                                     val gMm = labelGapText.toIntOrNull()?.coerceIn(1, 10) ?: 2
                                     val dens = labelDensityText.toIntOrNull()?.coerceIn(1, 15) ?: 10
+                                    val tScale = labelTextScale.coerceIn(0.65f, 1.60f)
                                     scope.launch {
+                                        val spec = TsplLabelSpec(
+                                            widthMm = wMm,
+                                            heightMm = hMm,
+                                            gapMm = gMm,
+                                            density = dens,
+                                            copies = 1,
+                                            showCompanyName = false,
+                                            showPrice = false,
+                                            textScale = tScale
+                                        )
                                         if (labelPrintAlgorithm == LabelPrintAlgorithm.VECTOR_PDF) {
-                                            val spec = TsplLabelSpec(widthMm = wMm, heightMm = hMm, gapMm = gMm, density = dens, copies = 1)
                                             val (vecPdf, _) = VectorLabelPdfExporter.generateVectorLabelPdfFile(
                                                 context = context,
                                                 companyName = companyName.ifBlank { "نظام الميزان" },
@@ -896,8 +951,23 @@ fun SettingsScreen(
                                             ).onSuccess { viewModel.emitMessage(it) }
                                                 .onFailure { viewModel.emitMessage(it.message ?: "فشل اختبار الملصق المتجهي") }
                                         } else {
-                                            PrintBridgeClient.printTestTspl(bridgeHost, p, bridgeToken, defaultTsplPrinter)
-                                                .onSuccess { viewModel.emitMessage(it) }
+                                            val rendered = TsplLabelRenderer.renderProductLabel(
+                                                companyName = companyName.ifBlank { "نظام الميزان" },
+                                                productName = "ملصق اختبار TSPL",
+                                                rawSku = "ALM-2026-001",
+                                                productId = 1L,
+                                                priceFormatted = "15,000 $baseCurrency",
+                                                spec = spec
+                                            )
+                                            rendered.previewBitmap.recycle()
+                                            PrintBridgeClient.printTsplRawViaBridge(
+                                                host = bridgeHost,
+                                                port = p,
+                                                token = bridgeToken,
+                                                printerName = defaultTsplPrinter,
+                                                title = "AlMizan TSPL Label Test",
+                                                tsplBytes = rendered.tsplBytes
+                                            ).onSuccess { viewModel.emitMessage(it) }
                                                 .onFailure { viewModel.emitMessage(it.message ?: "فشل اختبار TSPL") }
                                         }
                                         bridgeBusy = false
@@ -916,7 +986,13 @@ fun SettingsScreen(
                                 onClick = {
                                     val wMm = labelWidthText.toIntOrNull()?.coerceIn(20, 110) ?: 50
                                     val hMm = labelHeightText.toIntOrNull()?.coerceIn(15, 100) ?: 30
-                                    val spec = TsplLabelSpec(widthMm = wMm, heightMm = hMm)
+                                    val spec = TsplLabelSpec(
+                                        widthMm = wMm,
+                                        heightMm = hMm,
+                                        showCompanyName = false,
+                                        showPrice = false,
+                                        textScale = labelTextScale.coerceIn(0.65f, 1.60f)
+                                    )
                                     runCatching {
                                         val (vecPdf, _) = VectorLabelPdfExporter.generateVectorLabelPdfFile(
                                             context = context,

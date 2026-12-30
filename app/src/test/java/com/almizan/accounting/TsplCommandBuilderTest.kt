@@ -89,6 +89,8 @@ class TsplCommandBuilderTest {
         val ascii = String(packet, Charsets.ISO_8859_1)
         assertTrue(ascii.contains("SIZE 42 mm,28 mm\r\n"))
         assertTrue(ascii.contains("GAP 3 mm,0 mm\r\n"))
+        assertTrue(ascii.contains("SHIFT 0\r\n"))
+        assertTrue(ascii.contains("OFFSET 0 mm\r\n"))
         assertTrue(ascii.contains("DENSITY 12\r\n"))
         assertTrue(ascii.contains("CLS\r\n"))
         assertTrue(ascii.contains("BITMAP 0,10,42,4,0,"))
@@ -97,5 +99,51 @@ class TsplCommandBuilderTest {
         assertTrue(ascii.contains("\"LAP-101\"\r\n"))
         assertTrue(ascii.contains("BITMAP 0,170,42,2,0,"))
         assertTrue(ascii.endsWith("PRINT 5,1\r\n"))
+    }
+
+    @Test
+    fun tsplLabelSpec_defaultsLockCompanyAndPriceOffAndClampTextScale() {
+        val def = TsplLabelSpec()
+        assertFalse("Show company name must be locked OFF by default", def.showCompanyName)
+        assertFalse("Show price must be locked OFF by default", def.showPrice)
+        assertEquals(1.0f, def.safeTextScale, 0.001f)
+
+        assertEquals(0.65f, TsplLabelSpec(textScale = 0.1f).safeTextScale, 0.001f)
+        assertEquals(1.60f, TsplLabelSpec(textScale = 3.5f).safeTextScale, 0.001f)
+        assertEquals(1.25f, TsplLabelSpec(textScale = 1.25f).safeTextScale, 0.001f)
+    }
+
+    @Test
+    fun buildCenteredFullBitmapLabelPacket_resetsShiftOffsetAndCentersFullBitmap() {
+        val spec = TsplLabelSpec(widthMm = 50, heightMm = 30, gapMm = 2, density = 11, copies = 3, textScale = 1.25f)
+        val packed = ByteArray((spec.widthDots / 8) * spec.heightDots) { 0xFF.toByte() }
+        val packet = TsplCommandBuilder.buildCenteredFullBitmapLabelPacket(spec, spec.widthDots, spec.heightDots, packed)
+        val ascii = String(packet, Charsets.ISO_8859_1)
+
+        assertTrue(ascii.contains("SIZE 50 mm,30 mm\r\n"))
+        assertTrue(ascii.contains("GAP 2 mm,0 mm\r\n"))
+        assertTrue(ascii.contains("SHIFT 0\r\n"))
+        assertTrue(ascii.contains("OFFSET 0 mm\r\n"))
+        assertTrue(ascii.contains("DIRECTION 1,0\r\n"))
+        assertTrue(ascii.contains("REFERENCE 0,0\r\n"))
+        assertTrue(ascii.contains("CLS\r\n"))
+        assertTrue(ascii.contains("BITMAP 0,0,50,240,0,"))
+        assertTrue(ascii.endsWith("PRINT 3,1\r\n"))
+    }
+
+    @Test
+    fun trimModuleQuietZone_andExactBitmapMetrics_guaranteeSymmetricMargins() {
+        val padded = booleanArrayOf(false, false, false, true, false, true, true, false)
+        val trimmed = TsplCommandBuilder.trimModuleQuietZone(padded)
+        assertEquals(4, trimmed.size)
+        assertTrue(trimmed.first())
+        assertTrue(trimmed.last())
+
+        for (wMm in listOf(40, 50, 58, 60, 80)) {
+            val wDots = wMm * 8
+            val m = TsplCommandBuilder.computeExactCenteredBitmapBarMetrics(wDots, 112)
+            val rightMargin = wDots - (m.barcodeX + m.barWidthDots)
+            assertTrue("Left/right margins must match within 1 dot for ${wMm}mm", kotlin.math.abs(m.barcodeX - rightMargin) <= 1)
+        }
     }
 }

@@ -208,12 +208,37 @@ assert.strictEqual(pairQr.matrix[0][0], 1);
 assert.strictEqual(pairQr.matrix[0][pairQr.size - 1], 1);
 assert.strictEqual(pairQr.matrix[pairQr.size - 1][0], 1);
 
-// 11. Code 128-B Barcode & TSPL2 Label Command Builder
+// 11. Code 128-B Barcode & Centered TSPL2 Label Command Builder (Company & Price locked OFF by default)
 const bc = P.encodeCode128B('ALM-000101');
 assert(bc.modules.length > 80);
-const tspl = P.buildTsplLabelCommand({ widthMm: 50, heightMm: 30, gapMm: 2, density: 10, copies: 2, title: 'Cable', sku: 'ALM-000101', priceText: '8,000 IQD' });
-assert(tspl.includes('SIZE 50 mm,30 mm\r\n'));
-assert(tspl.includes('BARCODE '));
-assert(tspl.includes('PRINT 2,1\r\n'));
+const tsplDefaultOff = P.buildTsplLabelCommand({
+  widthMm: 50, heightMm: 30, gapMm: 2, density: 10, copies: 2,
+  companyName: 'MyShop', title: 'Cable', sku: 'ALM-000101', priceText: '8,000 IQD'
+});
+assert(tsplDefaultOff.includes('SIZE 50 mm,30 mm\r\n'));
+assert(tsplDefaultOff.includes('SHIFT 0\r\n'));
+assert(tsplDefaultOff.includes('OFFSET 0 mm\r\n'));
+assert(tsplDefaultOff.includes('DIRECTION 1,0\r\n'));
+assert(tsplDefaultOff.includes('BARCODE '));
+assert(!tsplDefaultOff.includes('MyShop'), 'Company name must stay locked OFF by default');
+assert(!tsplDefaultOff.includes('8,000 IQD'), 'Price must stay locked OFF by default');
+assert(tsplDefaultOff.includes('PRINT 2,1\r\n'));
 
-console.log('ALL DESKTOP ERP ENGINE, SYNC, QR, BARCODE & TSPL TESTS PASSED (11/11)!');
+// 12. Explicitly enabling Company + Price + Large Text Scale + Settings Sync Roundtrip
+const tsplExpanded = P.buildTsplLabelCommand({
+  widthMm: 50, heightMm: 30, gapMm: 2, density: 10, copies: 1,
+  companyName: 'MyShop', title: 'Cable', sku: 'ALM-000101', priceText: '8,000 IQD',
+  showCompany: true, showPrice: true, textScale: 1.35
+});
+assert(tsplExpanded.includes('"MyShop"'));
+assert(tsplExpanded.includes('"8,000 IQD"'));
+assert(tsplExpanded.includes(',"3",0,1,1,"Cable"'), 'textScale >= 1.25 should enlarge TSPL text font');
+
+apply(E.SyncOpType.SETTINGS_UPDATE, Object.assign(E.buildSharedSettingsPayload(db.settings), {
+  labelTextScale: 1.4
+}));
+assert.strictEqual(db.settings.labelTextScale, 1.4);
+assert.strictEqual(E.sanitizeSettings({ labelTextScale: 0.1 }).labelTextScale, 0.65);
+assert.strictEqual(E.sanitizeSettings({ labelTextScale: 4.0 }).labelTextScale, 1.6);
+
+console.log('ALL DESKTOP ERP ENGINE, SYNC, QR, BARCODE & CENTERED LABEL TESTS PASSED (12/12)!');

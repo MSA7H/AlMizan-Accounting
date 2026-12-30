@@ -1066,31 +1066,50 @@
     var p = db.products.find(function (x) { return x.id === productId; });
     if (!p) return;
     var algo = E.LabelPrintAlgorithm.normalize(s.labelPrintAlgorithm);
+    var scalePct = Math.round(Math.max(0.65, Math.min(1.60, Number(s.labelTextScale) || 1.0)) * 100);
     var body = '<div class="form-row">' +
       '<div class="field"><label>خوارزمية الطباعة</label><select id="lpAlgo">' +
-        '<option value="TSPL"' + (algo === 'TSPL' ? ' selected' : '') + '>أوامر TSPL الحرارية المباشرة (RAW)</option>' +
+        '<option value="TSPL"' + (algo === 'TSPL' ? ' selected' : '') + '>أوامر TSPL الحرارية المباشرة (نقطي موحّد بالمنتصف)</option>' +
         '<option value="VECTOR_PDF"' + (algo === 'VECTOR_PDF' ? ' selected' : '') + '>PDF متجهي / عربي عالي الدقة (Vector)</option>' +
       '</select></div>' +
       '<div class="field"><label>عدد النسخ</label><input id="lpCopies" type="number" min="1" max="500" value="1"></div>' +
     '</div>' +
     '<div class="form-row">' +
-      '<div class="field"><label>العرض (mm)</label><input id="lpW" type="number" value="' + (s.labelWidthMm || 50) + '"></div>' +
-      '<div class="field"><label>الطول (mm)</label><input id="lpH" type="number" value="' + (s.labelHeightMm || 30) + '"></div>' +
-      '<div class="field"><label>السعر المطبوع</label><select id="lpPriceTier"><option value="RETAIL">سعر المفرد (' + esc(E.formatMoney(p.salePrice, s.baseCurrency)) + ')</option><option value="WHOLESALE">سعر الجملة (' + esc(E.formatMoney(p.wholesalePrice || p.salePrice, s.baseCurrency)) + ')</option><option value="NONE">بدون سعر</option></select></div>' +
+      '<div class="field"><label>العرض (mm)</label><input id="lpW" type="number" min="20" max="110" value="' + (s.labelWidthMm || 50) + '" oninput="AlMizanApp.updateLabelPreview(' + p.id + ')"></div>' +
+      '<div class="field"><label>الطول (mm)</label><input id="lpH" type="number" min="15" max="100" value="' + (s.labelHeightMm || 30) + '" oninput="AlMizanApp.updateLabelPreview(' + p.id + ')"></div>' +
+      '<div class="field"><label>الفراغ (mm)</label><input id="lpGap" type="number" min="1" max="10" value="' + (s.labelGapMm || 2) + '"></div>' +
     '</div>' +
-    '<div style="text-align:center;background:#fff;border:1px dashed var(--border);border-radius:10px;padding:10px">' +
-      '<div style="font-weight:800;color:#000">' + esc(p.name) + '</div>' +
-      '<canvas id="lpPreviewCanvas" width="300" height="64"></canvas>' +
-      '<div style="font-family:Consolas,monospace;font-size:12px;color:#000;font-weight:700">' + esc(p.sku || 'ALM-000101') + '</div>' +
+    '<div style="background:var(--surface-alt);border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:10px">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">' +
+        '<label style="font-weight:800;font-size:12px">حجم النص على الملصق</label>' +
+        '<span class="badge b-profit" id="lpTextScaleVal">' + scalePct + '%</span>' +
+      '</div>' +
+      '<input id="lpTextScale" type="range" min="65" max="160" step="5" value="' + scalePct + '" style="width:100%" oninput="AlMizanApp.updateLabelPreview(' + p.id + ')">' +
+      '<div class="pills" style="margin-top:6px">' +
+        '<button type="button" class="pill" onclick="AlMizanApp.setLabelTextScalePreset(' + p.id + ',80)">صغير 80%</button>' +
+        '<button type="button" class="pill" onclick="AlMizanApp.setLabelTextScalePreset(' + p.id + ',100)">متوسط 100%</button>' +
+        '<button type="button" class="pill" onclick="AlMizanApp.setLabelTextScalePreset(' + p.id + ',125)">كبير 125%</button>' +
+        '<button type="button" class="pill" onclick="AlMizanApp.setLabelTextScalePreset(' + p.id + ',150)">أكبر 150%</button>' +
+      '</div>' +
+    '</div>' +
+    '<div style="display:flex;flex-direction:column;gap:6px;margin-bottom:10px">' +
+      '<label class="check-row"><input type="checkbox" id="lpShowCompany" onchange="AlMizanApp.updateLabelPreview(' + p.id + ')"> إظهار اسم المحل / الشركة <span class="c-muted" style="font-size:11px">(مقفول افتراضياً)</span></label>' +
+      '<label class="check-row"><input type="checkbox" id="lpShowPrice" onchange="AlMizanApp.updateLabelPreview(' + p.id + ')"> إظهار السعر على الملصق <span class="c-muted" style="font-size:11px">(مقفول افتراضياً)</span></label>' +
+      '<div class="field" id="lpPriceTierWrap" style="display:none;margin-top:2px"><label>نوع السعر المعروض</label><select id="lpPriceTier" onchange="AlMizanApp.updateLabelPreview(' + p.id + ')">' +
+        '<option value="RETAIL">سعر المفرد (' + esc(E.formatMoney(p.salePrice, s.baseCurrency)) + ')</option>' +
+        '<option value="WHOLESALE">سعر الجملة (' + esc(E.formatMoney(p.wholesalePrice || p.salePrice, s.baseCurrency)) + ')</option>' +
+      '</select></div>' +
+    '</div>' +
+    '<div style="text-align:center;background:#E2E8F0;border:1px solid var(--border);border-radius:10px;padding:10px">' +
+      '<div style="font-size:11px;font-weight:700;color:#0F766E;margin-bottom:6px">معاينة حية — الطباعة في المنتصف 100%</div>' +
+      '<canvas id="lpPreviewCanvas" style="max-width:100%;max-height:170px;background:#fff;border-radius:4px;box-shadow:0 2px 8px rgba(0,0,0,0.08)"></canvas>' +
     '</div>';
 
     var foot = '<button class="btn btn-gold" onclick="AlMizanApp.executeLabelPrint(' + p.id + ')">🖨 طباعة الملصق الآن</button>' +
+      '<button class="btn btn-soft" onclick="AlMizanApp.saveDefaultLabelPrefsFromModal()">💾 تثبيت المقاس وحجم النص كافتراضي</button>' +
       '<button class="btn btn-outline" onclick="AlMizanApp.closeModal()">إغلاق</button>';
     openModal('طباعة ملصق باركود حراري — ' + p.name, body, foot, false);
-    setTimeout(function () {
-      var c = document.getElementById('lpPreviewCanvas');
-      if (c) P.drawCode128ToCanvas(c, p.sku || 'ALM-000101', 300, 64);
-    }, 30);
+    setTimeout(function () { AlMizanApp.updateLabelPreview(p.id); }, 30);
   }
 
   // =========================================================================
@@ -1613,9 +1632,13 @@
           '<div class="field"><label>الكثافة (1–15)</label><input id="stLblDen" type="number" value="' + s.labelDensity + '"></div>' +
         '</div>' +
         '<div class="form-row">' +
+          '<div class="field" style="flex:2"><label>حجم النص الافتراضي على ملصق الباركود (<span id="stLblTextScaleVal">' + Math.round((s.labelTextScale || 1.0) * 100) + '%</span>)</label>' +
+            '<input id="stLblTextScale" type="range" min="65" max="160" step="5" value="' + Math.round((s.labelTextScale || 1.0) * 100) + '" oninput="document.getElementById(\'stLblTextScaleVal\').textContent=this.value+\'%\'"></div>' +
           '<div class="field"><label>دقة طباعة A4 عبر الجسر (DPI)</label><select id="stDpi"><option value="300"' + (s.bridgePrintDpi === 300 ? ' selected' : '') + '>300 DPI</option><option value="600"' + (s.bridgePrintDpi === 600 ? ' selected' : '') + '>600 DPI (ليزر فائق الدقة)</option></select></div>' +
-          '<div class="field"><label>&nbsp;</label><label class="check-row"><input type="checkbox" id="stMono"' + (s.bridgeMonochromeOnly ? ' checked' : '') + '> طباعة الجسر بالأبيض والأسود فقط (للطابعات الليزرية)</label></div>' +
-          '<div class="field"><label>&nbsp;</label><label class="check-row"><input type="checkbox" id="stArchive"' + (s.bridgeArchivePdf ? ' checked' : '') + '> أرشفة نسخة PDF على الحاسوب</label></div>' +
+        '</div>' +
+        '<div class="form-row">' +
+          '<div class="field"><label class="check-row"><input type="checkbox" id="stMono"' + (s.bridgeMonochromeOnly ? ' checked' : '') + '> طباعة الجسر بالأبيض والأسود فقط (للطابعات الليزرية)</label></div>' +
+          '<div class="field"><label class="check-row"><input type="checkbox" id="stArchive"' + (s.bridgeArchivePdf ? ' checked' : '') + '> أرشفة نسخة PDF على الحاسوب</label></div>' +
         '</div></div>';
     }
 
@@ -1971,40 +1994,102 @@
       });
     },
     openLabelPrintModal: openLabelPrintModal,
+    setLabelTextScalePreset: function (prodId, pct) {
+      var el = document.getElementById('lpTextScale');
+      if (el) el.value = String(pct);
+      AlMizanApp.updateLabelPreview(prodId);
+    },
+    updateLabelPreview: function (prodId) {
+      var p = appState.db.products.find(function (x) { return x.id === prodId; });
+      var s = appState.db.settings;
+      if (!p) return;
+      var wMm = Math.max(20, Math.min(110, Number((document.getElementById('lpW') || {}).value) || s.labelWidthMm || 50));
+      var hMm = Math.max(15, Math.min(100, Number((document.getElementById('lpH') || {}).value) || s.labelHeightMm || 30));
+      var scalePct = Math.max(65, Math.min(160, Number((document.getElementById('lpTextScale') || {}).value) || 100));
+      var scaleLbl = document.getElementById('lpTextScaleVal');
+      if (scaleLbl) scaleLbl.textContent = scalePct + '%';
+      var showCompany = Boolean((document.getElementById('lpShowCompany') || {}).checked);
+      var showPrice = Boolean((document.getElementById('lpShowPrice') || {}).checked);
+      var tierWrap = document.getElementById('lpPriceTierWrap');
+      if (tierWrap) tierWrap.style.display = showPrice ? 'block' : 'none';
+      var tierEl = document.getElementById('lpPriceTier');
+      var tier = tierEl ? tierEl.value : 'RETAIL';
+      var priceTxt = showPrice ? E.formatMoney(tier === 'WHOLESALE' ? (p.wholesalePrice || p.salePrice) : p.salePrice, s.baseCurrency) : '';
+      var c = document.getElementById('lpPreviewCanvas');
+      if (c) {
+        P.renderLabelPreviewToCanvas(c, {
+          widthMm: wMm,
+          heightMm: hMm,
+          companyName: s.companyName,
+          productName: p.name,
+          sku: p.sku || 'ALM-000101',
+          priceText: priceTxt,
+          showCompany: showCompany,
+          showPrice: showPrice,
+          textScale: scalePct / 100
+        });
+      }
+    },
+    saveDefaultLabelPrefsFromModal: function () {
+      var s = Object.assign({}, appState.db.settings);
+      s.labelPrintAlgorithm = E.LabelPrintAlgorithm.normalize((document.getElementById('lpAlgo') || {}).value || s.labelPrintAlgorithm);
+      s.labelWidthMm = Math.max(20, Math.min(110, Number((document.getElementById('lpW') || {}).value) || s.labelWidthMm || 50));
+      s.labelHeightMm = Math.max(15, Math.min(100, Number((document.getElementById('lpH') || {}).value) || s.labelHeightMm || 30));
+      s.labelGapMm = Math.max(1, Math.min(10, Number((document.getElementById('lpGap') || {}).value) || s.labelGapMm || 2));
+      var pct = Math.max(65, Math.min(160, Number((document.getElementById('lpTextScale') || {}).value) || 100));
+      s.labelTextScale = pct / 100;
+      commitSyncOp(E.SyncOpType.SETTINGS_UPDATE, E.buildSharedSettingsPayload(s), function () {
+        toast('تم تثبيت مقاس الملصق (' + s.labelWidthMm + '×' + s.labelHeightMm + ' مم • نص ' + pct + '%) كافتراضي ومزامنته ✓');
+      });
+    },
     executeLabelPrint: function (prodId) {
       var p = appState.db.products.find(function (x) { return x.id === prodId; });
       var s = appState.db.settings;
       if (!p) return;
       var algo = document.getElementById('lpAlgo').value;
       var copies = Math.max(1, Number(document.getElementById('lpCopies').value) || 1);
-      var wMm = Number(document.getElementById('lpW').value) || s.labelWidthMm || 50;
-      var hMm = Number(document.getElementById('lpH').value) || s.labelHeightMm || 30;
-      var tier = document.getElementById('lpPriceTier').value;
-      var priceTxt = tier === 'NONE' ? '' : E.formatMoney(tier === 'WHOLESALE' ? (p.wholesalePrice || p.salePrice) : p.salePrice, s.baseCurrency);
+      var wMm = Math.max(20, Math.min(110, Number(document.getElementById('lpW').value) || s.labelWidthMm || 50));
+      var hMm = Math.max(15, Math.min(100, Number(document.getElementById('lpH').value) || s.labelHeightMm || 30));
+      var gapMm = Math.max(1, Math.min(10, Number((document.getElementById('lpGap') || {}).value) || s.labelGapMm || 2));
+      var scalePct = Math.max(65, Math.min(160, Number((document.getElementById('lpTextScale') || {}).value) || 100));
+      var showCompany = Boolean((document.getElementById('lpShowCompany') || {}).checked);
+      var showPrice = Boolean((document.getElementById('lpShowPrice') || {}).checked);
+      var tier = (document.getElementById('lpPriceTier') || {}).value || 'RETAIL';
+      var priceTxt = showPrice ? E.formatMoney(tier === 'WHOLESALE' ? (p.wholesalePrice || p.salePrice) : p.salePrice, s.baseCurrency) : '';
+      var commonOpts = {
+        widthMm: wMm,
+        heightMm: hMm,
+        gapMm: gapMm,
+        density: s.labelDensity || 10,
+        copies: copies,
+        companyName: s.companyName,
+        productName: p.name,
+        title: p.name,
+        sku: p.sku || 'ALM-000101',
+        priceText: priceTxt,
+        showCompany: showCompany,
+        showPrice: showPrice,
+        textScale: scalePct / 100
+      };
 
       if (algo === 'VECTOR_PDF') {
-        var pngB64 = P.renderVectorLabelPngBase64({
-          widthMm: wMm, heightMm: hMm, companyName: s.companyName, productName: p.name, sku: p.sku || 'ALM-000101', priceText: priceTxt
-        });
+        var pngB64 = P.renderVectorLabelPngBase64(commonOpts);
         apiReq('POST', '/api/print/label-pdf', {
           printer: appState.bridge.defaultTsplPrinter || '',
           title: 'ملصق ' + p.name,
           copies: copies, widthMm: wMm, heightMm: hMm, dpi: 300, pagesBase64: [pngB64]
         }, function (res) {
-          if (res && res.ok) { toast(res.message || 'تمت طباعة الملصق بنجاح ✓'); closeModal(); }
+          if (res && res.ok) { toast(res.message || 'تمت طباعة الملصق بالمنتصف بنجاح ✓'); closeModal(); }
           else toast((res && res.message) || 'فشلت طباعة الملصق', true);
         });
       } else {
-        var tsplStr = P.buildTsplLabelCommand({
-          widthMm: wMm, heightMm: hMm, gapMm: s.labelGapMm || 2, density: s.labelDensity || 10, copies: copies,
-          title: p.name, sku: p.sku || 'ALM-000101', priceText: priceTxt
-        });
+        var rawB64 = P.buildCenteredTsplBitmapBase64(commonOpts);
         apiReq('POST', '/api/print/tspl-raw', {
           printer: appState.bridge.defaultTsplPrinter || '',
           title: 'TSPL ' + p.name,
-          rawBase64: E.utf8ToBase64(tsplStr)
+          rawBase64: rawB64
         }, function (res) {
-          if (res && res.ok) { toast(res.message || 'تمت طباعة ملصق TSPL بنجاح ✓'); closeModal(); }
+          if (res && res.ok) { toast(res.message || 'تمت طباعة ملصق TSPL بالمنتصف بنجاح ✓'); closeModal(); }
           else toast((res && res.message) || 'فشلت طباعة TSPL', true);
         });
       }
@@ -2414,6 +2499,8 @@
       s.labelHeightMm = Number(gv('stLblH', s.labelHeightMm)) || 30;
       s.labelGapMm = Number(gv('stLblGap', s.labelGapMm)) || 2;
       s.labelDensity = Number(gv('stLblDen', s.labelDensity)) || 10;
+      var lblScalePct = Number(gv('stLblTextScale', Math.round((s.labelTextScale || 1.0) * 100)));
+      s.labelTextScale = Math.max(0.65, Math.min(1.60, (lblScalePct > 0 ? lblScalePct : 100) / 100));
       s.bridgePrintDpi = Number(gv('stDpi', s.bridgePrintDpi)) || 600;
       s.bridgeMonochromeOnly = gc('stMono', s.bridgeMonochromeOnly);
       s.bridgeArchivePdf = gc('stArchive', s.bridgeArchivePdf);

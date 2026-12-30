@@ -135,6 +135,7 @@ data class CompanySettingsEntity(
     val labelGapMm: Int = 2,
     val labelDensity: Int = 10,
     val labelPrintAlgorithm: String = LabelPrintAlgorithm.TSPL,
+    val labelTextScale: Float = 1.0f,             // حجم نص ملصق الباركود (0.65..1.60)
     // Telegram / Social Channel QR displayed at top of app & A4 invoices
     val qrChannelLabel: String = "قناة التلغرام",
     val qrChannelUrl: String = "",
