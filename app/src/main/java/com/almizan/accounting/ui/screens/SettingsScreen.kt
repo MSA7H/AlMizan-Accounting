@@ -123,6 +123,7 @@ fun SettingsScreen(
     var bridgeArchivePdf by remember(s) { mutableStateOf(s.bridgeArchivePdf) }
     var invoiceTitleSale by remember(s) { mutableStateOf(s.invoiceTitleSale) }
     var invoiceFontScale by remember(s) { mutableStateOf(s.invoiceFontScale) }
+    var invoiceHeaderSubFontScale by remember(s) { mutableStateOf(s.invoiceHeaderSubFontScale.coerceIn(0.85f, 2.0f)) }
     var invoiceMarginPt by remember(s) { mutableStateOf(s.invoiceMarginPt) }
     var invoiceCopiesText by remember(s) { mutableStateOf(s.invoiceCopiesDefault.toString()) }
     var invoiceShowPriceTier by remember(s) { mutableStateOf(s.invoiceShowPriceTier) }
@@ -190,6 +191,7 @@ fun SettingsScreen(
         bridgeArchivePdf = bridgeArchivePdf,
         invoiceTitleSale = invoiceTitleSale.trim().ifBlank { "فاتورة مبيعات" },
         invoiceFontScale = invoiceFontScale.coerceIn(0.85f, 1.35f),
+        invoiceHeaderSubFontScale = invoiceHeaderSubFontScale.coerceIn(0.85f, 2.0f),
         invoiceMarginPt = invoiceMarginPt.coerceIn(16, 44),
         invoiceShowPriceTier = invoiceShowPriceTier,
         invoiceShowItemUnit = invoiceShowItemUnit,
@@ -470,6 +472,50 @@ fun SettingsScreen(
                                     enabled = isAdmin,
                                     label = { Text(lbl) }
                                 )
+                            }
+                        }
+
+                        // Dedicated Font Size Control for Shop Description (Activity), Address & Phone in A4 Invoice Header
+                        val headerSubPct = kotlin.math.round(invoiceHeaderSubFontScale.coerceIn(0.85f, 2.0f) * 100f).toInt()
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("حجم خط وصف المحل والعنوان بالفاتورة", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                    StatusBadge("${headerSubPct}%", EmeraldPrimary)
+                                }
+                                Slider(
+                                    value = invoiceHeaderSubFontScale.coerceIn(0.85f, 2.0f),
+                                    onValueChange = { if (isAdmin) invoiceHeaderSubFontScale = (kotlin.math.round(it * 20f) / 20f).coerceIn(0.85f, 2.0f) },
+                                    valueRange = 0.85f..2.0f,
+                                    steps = 22
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    val subPresets = listOf(
+                                        1.00f to "عادي 100%",
+                                        1.35f to "كبير 135%",
+                                        1.65f to "أكبر 165%",
+                                        1.95f to "ضخم 195%"
+                                    )
+                                    items(subPresets) { (v, lbl) ->
+                                        FilterChip(
+                                            selected = kotlin.math.abs(invoiceHeaderSubFontScale - v) < 0.04f,
+                                            onClick = { if (isAdmin) invoiceHeaderSubFontScale = v },
+                                            enabled = isAdmin,
+                                            label = { Text(lbl) }
+                                        )
+                                    }
+                                }
                             }
                         }
 

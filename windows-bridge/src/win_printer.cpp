@@ -878,13 +878,13 @@ bool printTestA4Page(
         rtlFmt.SetFormatFlags(Gdiplus::StringFormatFlagsDirectionRightToLeft);
 
         Gdiplus::RectF titleRect(static_cast<float>(margin + 16 * s), static_cast<float>(margin + 28 * s), static_cast<float>(pageW - margin * 2 - 32 * s), static_cast<float>(50 * s));
-        g.DrawString(L"اختبار جسر طباعة نظام الميزان v1.7.1 (A4 - Windows 7 32-bit)", -1, &titleFont, titleRect, &rtlFmt, &whiteBrush);
+        g.DrawString(L"اختبار جسر طباعة نظام الميزان v1.7.2 (A4 - Windows 7 32-bit)", -1, &titleFont, titleRect, &rtlFmt, &whiteBrush);
 
         int boxY = margin + bannerH + static_cast<int>(36 * s);
         g.DrawRectangle(&borderPen, margin, boxY, pageW - margin * 2, static_cast<int>(210 * s));
 
         std::wstring info =
-            L"تمت الطباعة بنجاح عبر محرك GDI المحسّن لجسر ويندوز 7 (v1.7.1)!\n\n"
+            L"تمت الطباعة بنجاح عبر محرك GDI المحسّن لجسر ويندوز 7 (v1.7.2)!\n\n"
             L"الطابعة المختارة: " + printerW + L"\n"
             L"عنوان الشبكة للربط مع تطبيق الأندرويد: " + utf8ToWide(bridgeUrlUtf8) + L"\n"
             L"محرك الأشرطة 8-bit/24-bit DIB جاهز لطباعة فواتير A4 العربية بدقة ليزر 600 DPI وملصقات بالمنتصف 100%.";
@@ -893,7 +893,7 @@ bool printTestA4Page(
         g.DrawString(info.c_str(), -1, &bodyFont, bodyRect, &rtlFmt, &darkBrush);
 
         Gdiplus::RectF footRect(static_cast<float>(margin), static_cast<float>(pageH - margin - 30 * s), static_cast<float>(pageW - margin * 2), static_cast<float>(30 * s));
-        g.DrawString(L"Al-Mizan Accounting ERP — Windows 7 32-bit Native GDI Print & Sync Bridge v1.7.1", -1, &bodyFont, footRect, nullptr, &darkBrush);
+        g.DrawString(L"Al-Mizan Accounting ERP — Windows 7 32-bit Native GDI Print & Sync Bridge v1.7.2", -1, &bodyFont, footRect, nullptr, &darkBrush);
     }
 
     if (EndPage(hdc) <= 0 || EndDoc(hdc) <= 0) {

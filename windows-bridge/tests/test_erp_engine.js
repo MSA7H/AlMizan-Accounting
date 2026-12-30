@@ -235,10 +235,15 @@ assert(tsplExpanded.includes('"8,000 IQD"'));
 assert(tsplExpanded.includes(',"3",0,1,1,"Cable"'), 'textScale >= 1.25 should enlarge TSPL text font');
 
 apply(E.SyncOpType.SETTINGS_UPDATE, Object.assign(E.buildSharedSettingsPayload(db.settings), {
-  labelTextScale: 1.4
+  labelTextScale: 1.4,
+  invoiceHeaderSubFontScale: 1.65
 }));
 assert.strictEqual(db.settings.labelTextScale, 1.4);
+assert.strictEqual(db.settings.invoiceHeaderSubFontScale, 1.65);
 assert.strictEqual(E.sanitizeSettings({ labelTextScale: 0.1 }).labelTextScale, 0.65);
 assert.strictEqual(E.sanitizeSettings({ labelTextScale: 4.0 }).labelTextScale, 1.6);
+assert.strictEqual(E.sanitizeSettings({}).invoiceHeaderSubFontScale, 1.35);
+assert.strictEqual(E.sanitizeSettings({ invoiceHeaderSubFontScale: 0.2 }).invoiceHeaderSubFontScale, 0.85);
+assert.strictEqual(E.sanitizeSettings({ invoiceHeaderSubFontScale: 5.0 }).invoiceHeaderSubFontScale, 2.0);
 
-console.log('ALL DESKTOP ERP ENGINE, SYNC, QR, BARCODE & CENTERED LABEL TESTS PASSED (12/12)!');
+console.log('ALL DESKTOP ERP ENGINE, SYNC, QR, BARCODE & INVOICE HEADER TESTS PASSED (12/12)!');

@@ -1602,6 +1602,10 @@
           '<div class="field"><label>حجم خط الفاتورة (0.85–1.35)</label><input id="stFontScale" type="number" step="0.05" min="0.85" max="1.35" value="' + s.invoiceFontScale + '"></div>' +
           '<div class="field"><label>هوامش الفاتورة (16–44 pt)</label><input id="stMargin" type="number" min="16" max="44" value="' + s.invoiceMarginPt + '"></div>' +
           '<div class="field"><label>عدد النسخ الافتراضي</label><input id="stCopies" type="number" min="1" max="20" value="' + s.invoiceCopiesDefault + '"></div>' +
+        '</div>' +
+        '<div class="form-row">' +
+          '<div class="field" style="flex:2"><label>حجم خط وصف المحل والعنوان بالفاتورة (<span id="stHeaderSubFontVal">' + Math.round((s.invoiceHeaderSubFontScale || 1.35) * 100) + '%</span>)</label>' +
+            '<input id="stHeaderSubFontScale" type="range" min="85" max="200" step="5" value="' + Math.round((s.invoiceHeaderSubFontScale || 1.35) * 100) + '" oninput="document.getElementById(\'stHeaderSubFontVal\').textContent=this.value+\'%\'"></div>' +
         '</div></div>';
     }
 
@@ -2492,6 +2496,8 @@
       s.showSecondaryQrOnInvoices = gc('stShowQr2', s.showSecondaryQrOnInvoices);
       s.invoiceQrSizePt = Number(gv('stQrSize', s.invoiceQrSizePt)) || 66;
       s.invoiceFontScale = Number(gv('stFontScale', s.invoiceFontScale)) || 1.0;
+      var hdrSubPct = Number(gv('stHeaderSubFontScale', Math.round((s.invoiceHeaderSubFontScale || 1.35) * 100)));
+      s.invoiceHeaderSubFontScale = Math.max(0.85, Math.min(2.00, (hdrSubPct > 0 ? hdrSubPct : 135) / 100));
       s.invoiceMarginPt = Number(gv('stMargin', s.invoiceMarginPt)) || 28;
       s.invoiceCopiesDefault = Number(gv('stCopies', s.invoiceCopiesDefault)) || 1;
       s.labelPrintAlgorithm = E.LabelPrintAlgorithm.normalize(gv('stLabelAlgo', s.labelPrintAlgorithm));

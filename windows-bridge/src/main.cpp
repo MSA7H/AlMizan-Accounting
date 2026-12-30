@@ -157,7 +157,7 @@ std::string buildStatusJson(bool includeSecretToken) {
     }
 
     std::ostringstream oss;
-    oss << "{\"ok\":true,\"app\":\"AlMizanDesktopERP\",\"version\":\"1.7.1\",\"desktopErp\":true,\"syncHub\":true,\"os\":\"Windows 7 32-bit\","
+    oss << "{\"ok\":true,\"app\":\"AlMizanDesktopERP\",\"version\":\"1.7.2\",\"desktopErp\":true,\"syncHub\":true,\"os\":\"Windows 7 32-bit\","
         << "\"computerName\":\"" << jsonEscape(pc) << "\","
         << "\"ip\":\"" << jsonEscape(ip) << "\","
         << "\"port\":" << cfg.port << ","
@@ -761,7 +761,7 @@ DWORD WINAPI udpDiscoveryThread(LPVOID) {
             LeaveCriticalSection(&g_lock);
 
             std::ostringstream reply;
-            reply << "{\"app\":\"AlMizanDesktopERP\",\"version\":\"1.7.1\",\"desktopErp\":true,\"syncHub\":true,"
+            reply << "{\"app\":\"AlMizanDesktopERP\",\"version\":\"1.7.2\",\"desktopErp\":true,\"syncHub\":true,"
                   << "\"host\":\"" << jsonEscape(getComputerNameUtf8()) << "\","
                   << "\"ip\":\"" << jsonEscape(getLocalLanIpUtf8()) << "\","
                   << "\"port\":" << cfg.port << ","
@@ -1060,7 +1060,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR lpCmdLine, int nCmdSh
     g_mainWnd = CreateWindowExW(
         0,
         wc.lpszClassName,
-        L"نظام الميزان للمحاسبة المتكامل وجسر الطباعة والمزامنة v1.7.1 — Windows 7 (32-bit)",
+        L"نظام الميزان للمحاسبة المتكامل وجسر الطباعة والمزامنة v1.7.2 — Windows 7 (32-bit)",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
         CW_USEDEFAULT, CW_USEDEFAULT, 612, 520,
         nullptr, nullptr, hInstance, nullptr

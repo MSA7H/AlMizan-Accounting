@@ -112,16 +112,76 @@ object PdfExporter {
         strokeWidth = width
     }
 
+    private fun wrapTextToWidth(text: String, paint: Paint, maxWidth: Float, maxLines: Int): List<String> {
+        val clean = text.trim().replace("\r", "").replace("\n", " ")
+        if (clean.isEmpty()) return emptyList()
+        if (paint.measureText(clean) <= maxWidth || maxLines <= 1) return listOf(clean)
+        val words = clean.split(Regex("\\s+"))
+        val lines = mutableListOf<String>()
+        var current = ""
+        for (i in words.indices) {
+            val w = words[i]
+            val cand = if (current.isEmpty()) w else "$current $w"
+            if (paint.measureText(cand) <= maxWidth || current.isEmpty()) {
+                current = cand
+            } else {
+                lines.add(current)
+                current = w
+                if (lines.size == maxLines - 1) {
+                    val rest = words.subList(i, words.size).joinToString(" ")
+                    lines.add(rest)
+                    return lines
+                }
+            }
+        }
+        if (current.isNotEmpty()) lines.add(current)
+        return lines
+    }
+
+    private data class HeaderLine(
+        val text: String,
+        val paint: Paint,
+        val lineHeight: Float
+    )
+
+    private fun buildFittedWrappedLines(
+        text: String,
+        initialSize: Float,
+        minSize: Float,
+        color: Int,
+        bold: Boolean,
+        alignRight: Boolean,
+        maxWidth: Float,
+        maxLines: Int
+    ): List<HeaderLine> {
+        val clean = text.trim()
+        if (clean.isEmpty()) return emptyList()
+        var sz = initialSize
+        val p = if (alignRight) rightPaint(sz, color, bold) else leftPaint(sz, color, bold)
+        var wrapped = wrapTextToWidth(clean, p, maxWidth, maxLines)
+        while (sz > minSize && wrapped.any { p.measureText(it) > maxWidth }) {
+            sz -= 0.5f
+            p.textSize = sz
+            wrapped = wrapTextToWidth(clean, p, maxWidth, maxLines)
+        }
+        val fm = p.fontMetrics
+        val lh = ((fm.descent - fm.ascent) * 1.18f).coerceAtLeast(sz * 1.15f)
+        return wrapped.map { HeaderLine(it, p, lh) }
+    }
+
     private fun drawHeader(
         canvas: Canvas,
         settings: CompanySettingsEntity,
         pal: Palette,
         documentTitle: String,
         subtitle: String,
-        isInvoice: Boolean = false
+        isInvoice: Boolean = false,
+        documentDateMillis: Long? = null,
+        partyLine: String = ""
     ): Float {
         val margin = settings.invoiceMarginPt.coerceIn(16, 44).toFloat()
         val fs = settings.invoiceFontScale.coerceIn(0.8f, 1.35f)
+        val subScale = settings.invoiceHeaderSubFontScale.coerceIn(0.85f, 2.00f)
         val qrSizePt = settings.invoiceQrSizePt.coerceIn(44, 96).toFloat()
 
         val qrList = mutableListOf<Pair<Bitmap, String>>()
@@ -137,7 +197,134 @@ object PdfExporter {
             }
         }
 
-        val bannerH = if (qrList.isNotEmpty()) maxOf(96f, qrSizePt + 36f) else 94f
+        val topOffset = if (pal.monochrome) 14f else 0f
+        val innerRight = PAGE_WIDTH - margin - (if (pal.monochrome) 10f else 0f)
+        val innerLeft = margin + (if (pal.monochrome) 10f else 0f)
+        val qrGap = 8f
+        val qrBlockW = if (qrList.isNotEmpty()) {
+            qrList.size * qrSizePt + (qrList.size - 1) * qrGap + 8f
+        } else 0f
+
+        val titleX = innerLeft + qrBlockW
+        val remainingSpan = (innerRight - titleX).coerceAtLeast(180f)
+        val colGap = 12f
+        val rightMaxW = ((remainingSpan - colGap) * 0.58f).coerceAtLeast(115f)
+        val midMaxW = ((remainingSpan - colGap) * 0.42f).coerceAtLeast(84f)
+        val subTextColor = if (pal.monochrome) Color.BLACK else pal.bannerSubText
+
+        // 1) Measure Right Column: Shop Name + Enlarged Business Activity + Enlarged Wrapped Address + Phone
+        val rightLines = mutableListOf<HeaderLine>()
+        rightLines += buildFittedWrappedLines(
+            text = settings.companyName,
+            initialSize = 17.5f * fs,
+            minSize = 11.5f,
+            color = pal.bannerTitleText,
+            bold = true,
+            alignRight = true,
+            maxWidth = rightMaxW,
+            maxLines = 1
+        )
+        if (settings.businessActivity.isNotBlank()) {
+            rightLines += buildFittedWrappedLines(
+                text = settings.businessActivity,
+                initialSize = 10.2f * fs * subScale,
+                minSize = 8.5f,
+                color = subTextColor,
+                bold = true,
+                alignRight = true,
+                maxWidth = rightMaxW,
+                maxLines = 2
+            )
+        }
+        if (settings.address.isNotBlank()) {
+            rightLines += buildFittedWrappedLines(
+                text = settings.address,
+                initialSize = 9.6f * fs * subScale,
+                minSize = 8.0f,
+                color = subTextColor,
+                bold = false,
+                alignRight = true,
+                maxWidth = rightMaxW,
+                maxLines = 2
+            )
+        }
+        val phoneTaxParts = mutableListOf<String>()
+        if (settings.phone.isNotBlank()) phoneTaxParts.add(settings.phone.trim())
+        if (settings.invoiceShowTaxNumber && settings.taxNumber.isNotBlank()) {
+            phoneTaxParts.add("ضريبي: ${settings.taxNumber.trim()}")
+        }
+        if (phoneTaxParts.isNotEmpty()) {
+            rightLines += buildFittedWrappedLines(
+                text = phoneTaxParts.joinToString(" | "),
+                initialSize = 9.6f * fs * subScale,
+                minSize = 8.0f,
+                color = subTextColor,
+                bold = pal.monochrome,
+                alignRight = true,
+                maxWidth = rightMaxW,
+                maxLines = 1
+            )
+        }
+
+        // 2) Measure Middle Column: Document Title + Number + ONE Single Date + Optional Customer Name
+        val docTitleColor = if (pal.monochrome) Color.BLACK else Color.parseColor("#FDE68A")
+        val midLines = mutableListOf<HeaderLine>()
+        midLines += buildFittedWrappedLines(
+            text = documentTitle,
+            initialSize = 14.0f * fs,
+            minSize = 9.5f,
+            color = docTitleColor,
+            bold = true,
+            alignRight = false,
+            maxWidth = midMaxW,
+            maxLines = 1
+        )
+        if (subtitle.isNotBlank()) {
+            midLines += buildFittedWrappedLines(
+                text = subtitle,
+                initialSize = 9.2f * fs,
+                minSize = 7.5f,
+                color = pal.bannerTitleText,
+                bold = pal.monochrome,
+                alignRight = false,
+                maxWidth = midMaxW,
+                maxLines = 1
+            )
+        }
+        val singleDateMillis = documentDateMillis ?: System.currentTimeMillis()
+        midLines += buildFittedWrappedLines(
+            text = "التاريخ: ${Formatters.formatDate(singleDateMillis)}",
+            initialSize = 9.2f * fs,
+            minSize = 7.5f,
+            color = subTextColor,
+            bold = pal.monochrome,
+            alignRight = false,
+            maxWidth = midMaxW,
+            maxLines = 1
+        )
+        if (partyLine.isNotBlank()) {
+            midLines += buildFittedWrappedLines(
+                text = partyLine,
+                initialSize = 9.6f * fs,
+                minSize = 7.5f,
+                color = pal.bannerTitleText,
+                bold = true,
+                alignRight = false,
+                maxWidth = midMaxW,
+                maxLines = 1
+            )
+        }
+
+        val lineGap = 2.5f
+        fun columnHeight(lines: List<HeaderLine>): Float =
+            if (lines.isEmpty()) 0f
+            else lines.sumOf { it.lineHeight.toDouble() }.toFloat() + (lines.size - 1) * lineGap
+
+        val rightH = columnHeight(rightLines)
+        val midH = columnHeight(midLines)
+        val qrColH = if (qrList.isNotEmpty()) qrSizePt + 32f else 0f
+        val bannerH = maxOf(96f, qrColH, rightH + 24f, midH + 24f)
+
         if (pal.monochrome) {
             // Crisp toner-saving White Header with Bold Black Laser Border
             canvas.drawRect(margin, 14f, PAGE_WIDTH - margin, 14f + bannerH, fillPaint(Color.WHITE))
@@ -148,12 +335,7 @@ object PdfExporter {
             canvas.drawRect(0f, bannerH, PAGE_WIDTH.toFloat(), bannerH + 4f, fillPaint(pal.bannerAccent))
         }
 
-        val topOffset = if (pal.monochrome) 14f else 0f
-        val innerRight = PAGE_WIDTH - margin - (if (pal.monochrome) 10f else 0f)
-        val innerLeft = margin + (if (pal.monochrome) 10f else 0f)
-
-        // Draw 1 or 2 QR Codes side-by-side on left side of header using configured size
-        val qrGap = 8f
+        // Draw 1 or 2 QR Codes vertically centered on left side of header
         var curQrX = innerLeft
         if (qrList.isNotEmpty()) {
             val boxTop = topOffset + ((bannerH - (qrSizePt + 16f)) / 2f).coerceAtLeast(8f)
@@ -183,39 +365,25 @@ object PdfExporter {
             }
         }
 
-        val titleX = if (qrList.isNotEmpty()) curQrX + 4f else innerLeft
-        val remainingSpan = (innerRight - titleX).coerceAtLeast(180f)
-        val compactScale = if (qrList.size >= 2 && remainingSpan < 340f) 0.86f else 1.0f
+        // Draw Right Column vertically centered inside bannerH
+        var rY = topOffset + ((bannerH - rightH) / 2f).coerceAtLeast(10f)
+        rightLines.forEachIndexed { idx, hl ->
+            val fm = hl.paint.fontMetrics
+            val baseline = rY + (hl.lineHeight - (fm.ascent + fm.descent)) / 2f
+            canvas.drawText(hl.text, innerRight, baseline, hl.paint)
+            rY += hl.lineHeight + if (idx < rightLines.lastIndex) lineGap else 0f
+        }
 
-        // Company Info (Right side - RTL)
-        val companyPaint = rightPaint(16.0f * fs * compactScale, pal.bannerTitleText, true)
-        while (companyPaint.measureText(settings.companyName) > remainingSpan * 0.56f && companyPaint.textSize > 10.5f) {
-            companyPaint.textSize -= 0.8f
+        // Draw Middle Column vertically centered inside bannerH
+        var mY = topOffset + ((bannerH - midH) / 2f).coerceAtLeast(10f)
+        midLines.forEachIndexed { idx, hl ->
+            val fm = hl.paint.fontMetrics
+            val baseline = mY + (hl.lineHeight - (fm.ascent + fm.descent)) / 2f
+            canvas.drawText(hl.text, titleX, baseline, hl.paint)
+            mY += hl.lineHeight + if (idx < midLines.lastIndex) lineGap else 0f
         }
-        canvas.drawText(settings.companyName, innerRight, topOffset + 32f, companyPaint)
-        canvas.drawText(settings.businessActivity, innerRight, topOffset + 52f, rightPaint(9.5f * fs * compactScale, pal.bannerSubText))
-        val contactParts = mutableListOf(settings.address, settings.phone)
-        if (settings.invoiceShowTaxNumber && settings.taxNumber.isNotBlank()) {
-            contactParts.add("ضريبي: ${settings.taxNumber}")
-        }
-        val contactLine = contactParts.filter { it.isNotBlank() }.joinToString(" | ")
-        val contactPaint = rightPaint(9.0f * fs * compactScale, pal.bannerSubText)
-        while (contactPaint.measureText(contactLine) > remainingSpan * 0.62f && contactPaint.textSize > 7.5f) {
-            contactPaint.textSize -= 0.5f
-        }
-        canvas.drawText(contactLine, innerRight, topOffset + 72f, contactPaint)
 
-        // Document Title (To the right of QR boxes)
-        val docTitleColor = if (pal.monochrome) Color.BLACK else Color.parseColor("#FDE68A")
-        val titlePaint = leftPaint(14.0f * fs * compactScale, docTitleColor, true)
-        while (titlePaint.measureText(documentTitle) > remainingSpan * 0.44f && titlePaint.textSize > 9.5f) {
-            titlePaint.textSize -= 0.8f
-        }
-        canvas.drawText(documentTitle, titleX, topOffset + 36f, titlePaint)
-        canvas.drawText(subtitle, titleX, topOffset + 56f, leftPaint(9.0f * fs * compactScale, pal.bannerTitleText, pal.monochrome))
-        canvas.drawText("تاريخ الطباعة: ${Formatters.formatDate(System.currentTimeMillis())}", titleX, topOffset + 75f, leftPaint(8.2f * fs * compactScale, pal.bannerSubText))
-
-        return topOffset + bannerH + 20f
+        return topOffset + bannerH + 14f
     }
 
     private fun drawFooter(canvas: Canvas, settings: CompanySettingsEntity, pal: Palette, pageNum: Int) {
@@ -251,32 +419,20 @@ object PdfExporter {
         } else {
             "رقم الفاتورة: ${invoice.invoiceNumber}"
         }
-        var y = drawHeader(canvas, settings, pal, docTitle, typeSubtitle, isInvoice = true)
-
-        // Invoice Info Box (with Seller / Active Admin automatically displayed above Customer Name)
-        canvas.drawRect(margin, y, PAGE_WIDTH - margin, y + 86f, fillPaint(pal.lightBoxBg))
-        canvas.drawRect(margin, y, PAGE_WIDTH - margin, y + 86f, strokePaint(pal.border, if (monochrome) 1.2f else 1f))
-
-        val rightX = PAGE_WIDTH - margin - 10f
-        val leftX = margin + 10f
-        val sellerLabel = if (invoice.type == InvoiceType.SALE) "البائع / الأدمن" else "المُدخِل / الأدمن"
-        val sellerName = invoice.createdBy.ifBlank { "المدير" }
         val partyLabel = if (invoice.type == InvoiceType.SALE) "العميل" else "المستورد / المورد"
+        val partyLine = if (invoice.contactName.isNotBlank()) "$partyLabel: ${invoice.contactName}" else ""
 
-        canvas.drawText("$sellerLabel: $sellerName", rightX, y + 20f, rightPaint(10.6f * fs, pal.primaryAccent, true))
-        canvas.drawText("$partyLabel: ${invoice.contactName}", rightX, y + 40f, rightPaint(11.2f * fs, pal.textDark, true))
-        canvas.drawText("تاريخ الفاتورة: ${Formatters.formatDate(invoice.dateMillis)}", rightX, y + 59f, rightPaint(9.6f * fs, pal.textMuted))
-        if (invoice.dueDateMillis != null) {
-            canvas.drawText("تاريخ الاستحقاق: ${Formatters.formatDate(invoice.dueDateMillis)}", rightX, y + 76f, rightPaint(9.3f * fs, pal.textMuted))
-        }
-
-        canvas.drawText("الحالة: ${InvoiceStatus.labelAr(invoice.status)}", leftX, y + 20f, leftPaint(10.8f * fs, pal.primaryAccent, true))
-        canvas.drawText("العملة: ${Formatters.currencyLabelAr(invoice.currency)}", leftX, y + 40f, leftPaint(9.8f * fs, pal.textMuted))
-        if (!invoice.currency.equals(settings.baseCurrency, ignoreCase = true)) {
-            canvas.drawText("سعر الصرف: ${Formatters.formatNumber(invoice.exchangeRate)}", leftX, y + 59f, leftPaint(9.2f * fs, pal.textMuted))
-        }
-
-        y += 98f
+        // Clean single-date header (no duplicate print date, and no separate Seller/Date/Currency/Status box!)
+        var y = drawHeader(
+            canvas = canvas,
+            settings = settings,
+            pal = pal,
+            documentTitle = docTitle,
+            subtitle = typeSubtitle,
+            isInvoice = true,
+            documentDateMillis = invoice.dateMillis,
+            partyLine = partyLine
+        )
 
         fun drawItemsHeader(c: Canvas, topY: Float): Float {
             c.drawRect(margin, topY, PAGE_WIDTH - margin, topY + 26f, fillPaint(pal.tableHeaderBg))
@@ -302,7 +458,16 @@ object PdfExporter {
                 pageNum++
                 page = doc.startPage(PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNum).create())
                 canvas = page.canvas
-                y = drawHeader(canvas, settings, pal, docTitle, "رقم الفاتورة: ${invoice.invoiceNumber} (تابع)", isInvoice = true)
+                y = drawHeader(
+                    canvas = canvas,
+                    settings = settings,
+                    pal = pal,
+                    documentTitle = docTitle,
+                    subtitle = "رقم الفاتورة: ${invoice.invoiceNumber} (تابع)",
+                    isInvoice = true,
+                    documentDateMillis = invoice.dateMillis,
+                    partyLine = partyLine
+                )
                 y = drawItemsHeader(canvas, y)
             }
 

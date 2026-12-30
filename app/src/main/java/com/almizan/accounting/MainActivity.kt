@@ -659,7 +659,7 @@ private fun MoreHubScreen(
                         modifier = Modifier.fillMaxWidth().padding(14.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Text("نظام الميزان للمحاسبة المتكامل v1.7.1", fontWeight = FontWeight.Bold, color = EmeraldPrimary)
+                        Text("نظام الميزان للمحاسبة المتكامل v1.7.2", fontWeight = FontWeight.Bold, color = EmeraldPrimary)
                         Text(
                             "طباعة ملصقات بالمنتصف 100% والتحكم بحجم النص • إدارة التصنيفات • المصاريف والالتزامات • مزامنة سحابية وحاسوب",
                             style = MaterialTheme.typography.labelSmall,

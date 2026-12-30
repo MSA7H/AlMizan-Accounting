@@ -63,13 +63,14 @@ class VectorLabelMathTest {
         assertEquals(LabelPrintAlgorithm.TSPL, LabelPrintAlgorithm.normalize(""))
         assertEquals(LabelPrintAlgorithm.VECTOR_PDF, LabelPrintAlgorithm.normalize("vector_pdf"))
 
-        // Sync roundtrip with VECTOR_PDF + labelTextScale
+        // Sync roundtrip with VECTOR_PDF + labelTextScale + invoiceHeaderSubFontScale
         val origin = CompanySettingsEntity(
             companyName = "شركة النور",
             labelWidthMm = 58,
             labelHeightMm = 40,
             labelPrintAlgorithm = LabelPrintAlgorithm.VECTOR_PDF,
-            labelTextScale = 1.35f
+            labelTextScale = 1.35f,
+            invoiceHeaderSubFontScale = 1.70f
         )
         val syncPayload = SyncCodec.toSharedSettingsPayload(origin)
         val merged = SyncCodec.mergeSharedSettings(CompanySettingsEntity(), syncPayload)
@@ -77,14 +78,16 @@ class VectorLabelMathTest {
         assertEquals(58, merged.labelWidthMm)
         assertEquals(40, merged.labelHeightMm)
         assertEquals(1.35f, merged.labelTextScale, 0.001f)
+        assertEquals(1.70f, merged.invoiceHeaderSubFontScale, 0.001f)
 
-        // Simulate legacy v1.5.x JSON backup/snapshot missing labelPrintAlgorithm & labelTextScale deserialized via Gson
+        // Simulate legacy v1.5.x JSON backup/snapshot missing newer fields deserialized via Gson
         val legacyJson = """{"id":1,"companyName":"شركة قديمة","exchangeRate":1500.0,"labelWidthMm":50,"labelHeightMm":30}"""
         val rawFromGson = Gson().fromJson(legacyJson, CompanySettingsEntity::class.java)
         val sanitized = SyncCodec.sanitizeDeserializedSettings(rawFromGson)
         assertEquals("شركة قديمة", sanitized.companyName)
         assertEquals(LabelPrintAlgorithm.TSPL, sanitized.labelPrintAlgorithm)
         assertEquals(1.0f, sanitized.labelTextScale, 0.001f)
+        assertEquals(1.35f, sanitized.invoiceHeaderSubFontScale, 0.001f)
         assertEquals("IQD", sanitized.baseCurrency)
     }
 

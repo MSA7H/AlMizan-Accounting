@@ -151,6 +151,7 @@ data class CompanySettingsEntity(
     val bridgeArchivePdf: Boolean = true,         // حفظ نسخة PDF عالية الدقة على الجسر
     val invoiceTitleSale: String = "فاتورة مبيعات",
     val invoiceFontScale: Float = 1.0f,           // 0.85, 1.0, 1.15, 1.30
+    val invoiceHeaderSubFontScale: Float = 1.35f, // حجم خط وصف المحل والعنوان بالفاتورة (0.85..2.00)
     val invoiceMarginPt: Int = 28,                // 16..42 pt
     val invoiceShowPriceTier: Boolean = true,
     val invoiceShowItemUnit: Boolean = true,

@@ -821,7 +821,8 @@
     var subText = mono ? '#333333' : '#475569';
     var lightBg = mono ? '#F3F4F6' : '#ECFDF5';
     var borderCol = mono ? '#222222' : '#CBD5E1';
-    var scale = Math.max(0.85, Math.min(1.25, Number(settings.invoiceFontScale) || 1.0));
+    var scale = Math.max(0.85, Math.min(1.35, Number(settings.invoiceFontScale) || 1.0));
+    var subScale = Math.max(0.85, Math.min(2.00, Number(settings.invoiceHeaderSubFontScale) > 0 ? Number(settings.invoiceHeaderSubFontScale) : 1.35));
     var margin = Math.round(((Number(settings.invoiceMarginPt) || 28) / 595) * W);
 
     ctx.fillStyle = '#ffffff';
@@ -833,90 +834,142 @@
     var leftX = margin;
     var contentW = W - margin * 2;
 
-    // Header band
-    var headerH = 195;
+    // Pre-calculate QR count & horizontal zones so Right (Shop Info) and Middle (Invoice Title/Date/Customer) never collide
+    var qrItems = [];
+    if (settings.showQrOnInvoices && settings.qrChannelUrl) {
+      qrItems.push({ url: settings.qrChannelUrl, label: settings.qrChannelLabel || 'قناة التلغرام' });
+    }
+    if (settings.showSecondaryQrOnInvoices && settings.qrSecondaryUrl) {
+      qrItems.push({ url: settings.qrSecondaryUrl, label: settings.qrSecondaryLabel || 'QR 2' });
+    }
+    var qrPx = Math.round(((Number(settings.invoiceQrSizePt) || 66) / 595) * W);
+    qrPx = Math.max(88, Math.min(175, qrPx));
+    var qrGap = 18;
+    var qrBlockW = qrItems.length ? (qrItems.length * qrPx + (qrItems.length - 1) * qrGap + 24) : 0;
+
+    var innerLeft = leftX + 18;
+    var innerRight = rightX - 18;
+    var midLeftX = innerLeft + qrBlockW;
+    var remainingW = Math.max(360, innerRight - midLeftX);
+    var colGap = 24;
+    var rightMaxW = Math.max(240, Math.floor((remainingW - colGap) * 0.58));
+    var midMaxW = Math.max(180, Math.floor((remainingW - colGap) * 0.42));
+
+    function buildWrappedHeaderLines(text, basePx, minPx, bold, color, maxW, maxLines) {
+      var clean = String(text || '').trim();
+      if (!clean) return [];
+      var sz = basePx;
+      var lines = [];
+      while (sz >= minPx) {
+        ctx.font = (bold ? 'bold ' : '') + Math.round(sz) + 'px Tahoma, Arial, sans-serif';
+        lines = wrapTextLines(ctx, clean, maxW, maxLines);
+        var tooWide = lines.some(function (ln) { return ctx.measureText(ln).width > maxW; });
+        if (!tooWide || sz <= minPx) break;
+        sz -= 1.2;
+      }
+      var lh = Math.round(sz * 1.28);
+      return lines.map(function (ln) { return { text: ln, sz: Math.round(sz), bold: bold, color: color, lh: lh }; });
+    }
+
+    var subColor = mono ? '#000000' : '#CCFBF1';
+    var rightLines = [];
+    rightLines = rightLines.concat(buildWrappedHeaderLines(settings.companyName || 'نظام الميزان للمحاسبة', 36 * scale, 22, true, mono ? '#000000' : '#ffffff', rightMaxW, 1));
+    if (settings.businessActivity) {
+      rightLines = rightLines.concat(buildWrappedHeaderLines(settings.businessActivity, 21 * scale * subScale, 16, true, subColor, rightMaxW, 2));
+    }
+    if (settings.address) {
+      rightLines = rightLines.concat(buildWrappedHeaderLines(settings.address, 20 * scale * subScale, 15, false, subColor, rightMaxW, 2));
+    }
+    var phoneParts = [];
+    if (settings.phone) phoneParts.push(String(settings.phone).trim());
+    if (settings.invoiceShowTaxNumber && settings.taxNumber) phoneParts.push('ضريبي: ' + String(settings.taxNumber).trim());
+    if (phoneParts.length) {
+      rightLines = rightLines.concat(buildWrappedHeaderLines(phoneParts.join(' | '), 20 * scale * subScale, 15, mono, subColor, rightMaxW, 1));
+    }
+
+    var invTitle = invoice.type === 'SALE'
+      ? (settings.invoiceTitleSale || 'فاتورة مبيعات')
+      : 'فاتورة مشتريات';
+    var invSub = 'رقم الفاتورة: ' + invoice.invoiceNumber +
+      (invoice.type === 'SALE' && settings.invoiceShowPriceTier ? (' (' + E.PriceTier.labelAr(invoice.priceTier) + ')') : '');
+    var partyLabel = (invoice.type === 'SALE' ? 'العميل: ' : 'المستورد / المورد: ') + (invoice.contactName || 'عميل نقدي');
+
+    var midLines = [];
+    midLines = midLines.concat(buildWrappedHeaderLines(invTitle, 29 * scale, 19, true, mono ? '#000000' : '#FDE68A', midMaxW, 1));
+    midLines = midLines.concat(buildWrappedHeaderLines(invSub, 19 * scale, 14, mono, mono ? '#000000' : '#ffffff', midMaxW, 1));
+    midLines = midLines.concat(buildWrappedHeaderLines('التاريخ: ' + E.formatDate(invoice.dateMillis), 19 * scale, 14, mono, subColor, midMaxW, 1));
+    midLines = midLines.concat(buildWrappedHeaderLines(partyLabel, 20 * scale, 14, true, mono ? '#000000' : '#ffffff', midMaxW, 1));
+
+    var lineGap = 6;
+    function colH(arr) {
+      if (!arr.length) return 0;
+      var total = 0;
+      for (var k = 0; k < arr.length; k++) total += arr[k].lh;
+      return total + (arr.length - 1) * lineGap;
+    }
+    var rTotalH = colH(rightLines);
+    var mTotalH = colH(midLines);
+    var qrTotalH = qrItems.length ? (qrPx + 42) : 0;
+    var headerH = Math.max(198, qrTotalH + 20, rTotalH + 44, mTotalH + 44);
+
+    // Draw unified clean header band (NO second Seller/Date/Currency/Status rectangle!)
     ctx.fillStyle = mono ? '#ffffff' : '#073B37';
     ctx.fillRect(leftX, y, contentW, headerH);
     ctx.strokeStyle = accent;
     ctx.lineWidth = mono ? 3 : 1;
     ctx.strokeRect(leftX, y, contentW, headerH);
+    if (mono) {
+      ctx.beginPath();
+      ctx.moveTo(leftX, y + headerH - 6);
+      ctx.lineTo(rightX, y + headerH - 6);
+      ctx.lineWidth = 4;
+      ctx.stroke();
+    }
 
-    // Dual QRs on left side of header
-    var qrPx = Math.round(((Number(settings.invoiceQrSizePt) || 66) / 595) * W);
-    qrPx = Math.max(88, Math.min(155, qrPx));
-    var qrCursorX = leftX + 16;
-    function drawHeaderQr(url, label) {
-      if (!url) return;
+    // Draw QRs vertically centered on left side of header
+    var qrCursorX = innerLeft;
+    var qrTopY = y + Math.max(14, Math.floor((headerH - (qrPx + 26)) / 2));
+    qrItems.forEach(function (qi) {
       var qc = document.createElement('canvas');
-      if (!drawQrToCanvas(qc, url, qrPx)) return;
+      if (!drawQrToCanvas(qc, qi.url, qrPx)) return;
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(qrCursorX - 4, y + 14, qrPx + 8, qrPx + 8);
-      ctx.drawImage(qc, qrCursorX, y + 18, qrPx, qrPx);
-      ctx.fillStyle = mono ? '#111111' : '#CCFBF1';
-      ctx.font = 'bold 14px Tahoma, Arial, sans-serif';
+      ctx.fillRect(qrCursorX - 4, qrTopY - 4, qrPx + 8, qrPx + 8);
+      if (mono) {
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(qrCursorX - 4, qrTopY - 4, qrPx + 8, qrPx + 8);
+      }
+      ctx.drawImage(qc, qrCursorX, qrTopY, qrPx, qrPx);
+      ctx.fillStyle = mono ? '#000000' : '#FDE68A';
+      ctx.font = 'bold 15px Tahoma, Arial, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(String(label || '').slice(0, 16), qrCursorX + qrPx / 2, y + 22 + qrPx + 14, qrPx + 12);
-      qrCursorX += qrPx + 22;
-    }
-    if (settings.showQrOnInvoices && settings.qrChannelUrl) {
-      drawHeaderQr(settings.qrChannelUrl, settings.qrChannelLabel || 'قناة التلغرام');
-    }
-    if (settings.showSecondaryQrOnInvoices && settings.qrSecondaryUrl) {
-      drawHeaderQr(settings.qrSecondaryUrl, settings.qrSecondaryLabel || 'QR 2');
-    }
+      ctx.fillText(String(qi.label || '').slice(0, 16), qrCursorX + qrPx / 2, qrTopY + qrPx + 20, qrPx + 12);
+      qrCursorX += qrPx + qrGap;
+    });
 
-    // Company details on right side of header
+    // Draw Right Column (Shop Name, Activity, Address, Phone) vertically centered
     ctx.textAlign = 'right';
-    ctx.fillStyle = mono ? '#000000' : '#ffffff';
-    ctx.font = 'bold ' + Math.round(34 * scale) + 'px Tahoma, Arial, sans-serif';
-    ctx.fillText(settings.companyName || 'نظام الميزان للمحاسبة', rightX - 20, y + 52);
+    ctx.textBaseline = 'middle';
+    var rCurY = y + Math.max(16, (headerH - rTotalH) / 2);
+    rightLines.forEach(function (ln, idx) {
+      ctx.fillStyle = ln.color;
+      ctx.font = (ln.bold ? 'bold ' : '') + ln.sz + 'px Tahoma, Arial, sans-serif';
+      ctx.fillText(ln.text, innerRight, rCurY + ln.lh / 2, rightMaxW);
+      rCurY += ln.lh + (idx < rightLines.length - 1 ? lineGap : 0);
+    });
 
-    ctx.fillStyle = mono ? '#222222' : '#CCFBF1';
-    ctx.font = Math.round(20 * scale) + 'px Tahoma, Arial, sans-serif';
-    if (settings.businessActivity) ctx.fillText(settings.businessActivity, rightX - 20, y + 88);
-    var contactLine = [settings.phone, settings.address].filter(Boolean).join('  •  ');
-    if (contactLine) ctx.fillText(contactLine, rightX - 20, y + 120);
-    if (settings.invoiceShowTaxNumber && settings.taxNumber) {
-      ctx.fillText('الرقم الضريبي: ' + settings.taxNumber, rightX - 20, y + 152);
-    }
+    // Draw Middle Column (Invoice Title, Number, Single Date, Customer) vertically centered
+    ctx.textAlign = 'left';
+    var mCurY = y + Math.max(16, (headerH - mTotalH) / 2);
+    midLines.forEach(function (ln, idx) {
+      ctx.fillStyle = ln.color;
+      ctx.font = (ln.bold ? 'bold ' : '') + ln.sz + 'px Tahoma, Arial, sans-serif';
+      ctx.fillText(ln.text, midLeftX, mCurY + ln.lh / 2, midMaxW);
+      mCurY += ln.lh + (idx < midLines.length - 1 ? lineGap : 0);
+    });
+    ctx.textBaseline = 'alphabetic';
 
     y += headerH + 22;
-
-    // Invoice Title & Meta Card
-    var invTitle = invoice.type === 'SALE'
-      ? (settings.invoiceTitleSale || 'فاتورة مبيعات')
-      : 'فاتورة مشتريات';
-
-    ctx.fillStyle = lightBg;
-    ctx.fillRect(leftX, y, contentW, 138);
-    ctx.strokeStyle = borderCol;
-    ctx.lineWidth = 2;
-    ctx.strokeRect(leftX, y, contentW, 138);
-
-    ctx.fillStyle = accent;
-    ctx.textAlign = 'right';
-    ctx.font = 'bold ' + Math.round(26 * scale) + 'px Tahoma, Arial, sans-serif';
-    ctx.fillText(invTitle + '  #' + invoice.invoiceNumber, rightX - 18, y + 36);
-
-    // Seller / Admin ABOVE Customer (exact requirement!)
-    ctx.fillStyle = '#000000';
-    ctx.font = 'bold ' + Math.round(20 * scale) + 'px Tahoma, Arial, sans-serif';
-    var sellerLabel = (invoice.type === 'SALE' ? 'البائع / الأدمن: ' : 'المُدخِل / الأدمن: ') + (invoice.createdBy || 'المدير');
-    ctx.fillText(sellerLabel, rightX - 18, y + 72);
-
-    var partyLabel = (invoice.type === 'SALE' ? 'العميل: ' : 'المورد / المستورد: ') + (invoice.contactName || 'نقدي');
-    ctx.fillText(partyLabel, rightX - 18, y + 108);
-
-    ctx.textAlign = 'left';
-    ctx.fillStyle = subText;
-    ctx.font = 'bold ' + Math.round(18 * scale) + 'px Tahoma, Arial, sans-serif';
-    ctx.fillText('التاريخ: ' + E.formatDate(invoice.dateMillis), leftX + 18, y + 38);
-    ctx.fillText('الحالة: ' + E.InvoiceStatus.labelAr(invoice.status), leftX + 18, y + 72);
-    if (invoice.type === 'SALE' && settings.invoiceShowPriceTier) {
-      ctx.fillText('التسعير: ' + E.PriceTier.labelAr(invoice.priceTier), leftX + 18, y + 108);
-    }
-
-    y += 160;
 
     // Items Table Header
     var colX = {

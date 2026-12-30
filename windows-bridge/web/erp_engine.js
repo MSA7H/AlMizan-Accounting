@@ -481,6 +481,7 @@
       bridgeArchivePdf: true,
       invoiceTitleSale: 'فاتورة مبيعات',
       invoiceFontScale: 1.0,
+      invoiceHeaderSubFontScale: 1.35,
       invoiceMarginPt: 28,
       invoiceShowPriceTier: true,
       invoiceShowItemUnit: true,
@@ -518,6 +519,7 @@
     s.invoiceQrSizePt = Math.max(44, Math.min(96, Number(s.invoiceQrSizePt) || 66));
     s.bridgePrintDpi = Math.max(150, Math.min(600, Number(s.bridgePrintDpi) || 600));
     s.invoiceFontScale = Math.max(0.85, Math.min(1.35, Number(s.invoiceFontScale) || 1.0));
+    s.invoiceHeaderSubFontScale = Math.max(0.85, Math.min(2.00, Number(s.invoiceHeaderSubFontScale) > 0 ? Number(s.invoiceHeaderSubFontScale) : 1.35));
     s.invoiceMarginPt = Math.max(16, Math.min(44, Number(s.invoiceMarginPt) || 28));
     s.invoiceCopiesDefault = Math.max(1, Math.min(20, Number(s.invoiceCopiesDefault) || 1));
     s.productCategoriesCsv = ProductCategoryHelper.encodeCategories(ProductCategoryHelper.parseCategories(s.productCategoriesCsv));
@@ -1725,6 +1727,7 @@
       bridgeArchivePdf: Boolean(clean.bridgeArchivePdf),
       invoiceTitleSale: clean.invoiceTitleSale,
       invoiceFontScale: clean.invoiceFontScale,
+      invoiceHeaderSubFontScale: clean.invoiceHeaderSubFontScale,
       invoiceMarginPt: clean.invoiceMarginPt,
       invoiceShowPriceTier: Boolean(clean.invoiceShowPriceTier),
       invoiceShowItemUnit: Boolean(clean.invoiceShowItemUnit),
