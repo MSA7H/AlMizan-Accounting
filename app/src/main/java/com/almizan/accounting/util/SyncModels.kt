@@ -2,6 +2,7 @@ package com.almizan.accounting.util
 
 import com.almizan.accounting.data.local.entity.CompanySettingsEntity
 import com.almizan.accounting.data.local.entity.LabelPrintAlgorithm
+import com.almizan.accounting.data.local.entity.ProductCategoryHelper
 import com.almizan.accounting.data.local.entity.SyncMode
 import com.google.gson.Gson
 import java.nio.charset.StandardCharsets
@@ -14,6 +15,7 @@ object SyncOpType {
     const val CONTACT_DELETE = "CONTACT_DELETE"
     const val INVOICE_CREATE = "INVOICE_CREATE"
     const val INVOICE_VOID = "INVOICE_VOID"
+    const val INVOICE_NOTES_UPDATE = "INVOICE_NOTES_UPDATE"
     const val VOUCHER_CREATE = "VOUCHER_CREATE"
     const val JOURNAL_MANUAL = "JOURNAL_MANUAL"
     const val ACCOUNT_CREATE = "ACCOUNT_CREATE"
@@ -241,7 +243,14 @@ data class SharedSettingsSyncPayload(
     val invoiceShowRemaining: Boolean = true,
     val invoiceShowSignatureLine: Boolean = true,
     val invoiceShowTaxNumber: Boolean = true,
-    val invoiceCopiesDefault: Int = 1
+    val invoiceCopiesDefault: Int = 1,
+    val productCategoriesCsv: String = ProductCategoryHelper.DEFAULT_CATEGORIES_CSV,
+    val invoiceDefaultNote: String = ""
+)
+
+data class InvoiceNotesSyncPayload(
+    val invoiceNumber: String = "",
+    val notes: String = ""
 )
 
 // --- 1-Tap Pairing QR Payload (shared from Device 1 -> Devices 2 & 3) ---
@@ -345,7 +354,11 @@ object SyncCodec {
             syncMode = (raw.syncMode ?: fallback.syncMode).ifBlank { SyncMode.WINDOWS_BRIDGE },
             syncShopCode = sanitizeShopCode(raw.syncShopCode ?: fallback.syncShopCode),
             syncCloudUrl = raw.syncCloudUrl ?: "",
-            syncApiKey = raw.syncApiKey ?: ""
+            syncApiKey = raw.syncApiKey ?: "",
+            productCategoriesCsv = ProductCategoryHelper.encodeCategories(
+                ProductCategoryHelper.parseCategories(raw.productCategoriesCsv ?: fallback.productCategoriesCsv)
+            ),
+            invoiceDefaultNote = raw.invoiceDefaultNote ?: fallback.invoiceDefaultNote
         )
     }
 
@@ -385,12 +398,17 @@ object SyncCodec {
         invoiceShowRemaining = s.invoiceShowRemaining,
         invoiceShowSignatureLine = s.invoiceShowSignatureLine,
         invoiceShowTaxNumber = s.invoiceShowTaxNumber,
-        invoiceCopiesDefault = s.invoiceCopiesDefault
+        invoiceCopiesDefault = s.invoiceCopiesDefault,
+        productCategoriesCsv = ProductCategoryHelper.encodeCategories(ProductCategoryHelper.parseCategories(s.productCategoriesCsv)),
+        invoiceDefaultNote = s.invoiceDefaultNote
     )
 
     @Suppress("USELESS_ELVIS")
     fun mergeSharedSettings(local: CompanySettingsEntity, remote: SharedSettingsSyncPayload): CompanySettingsEntity {
         val safeAlgo = LabelPrintAlgorithm.normalize(remote.labelPrintAlgorithm ?: local.labelPrintAlgorithm)
+        val safeCats = if (!remote.productCategoriesCsv.isNullOrBlank()) {
+            ProductCategoryHelper.encodeCategories(ProductCategoryHelper.parseCategories(remote.productCategoriesCsv))
+        } else local.productCategoriesCsv
         return local.copy(
             companyName = (remote.companyName ?: "").ifBlank { local.companyName },
             businessActivity = remote.businessActivity ?: local.businessActivity,
@@ -427,7 +445,9 @@ object SyncCodec {
             invoiceShowRemaining = remote.invoiceShowRemaining,
             invoiceShowSignatureLine = remote.invoiceShowSignatureLine,
             invoiceShowTaxNumber = remote.invoiceShowTaxNumber,
-            invoiceCopiesDefault = if (remote.invoiceCopiesDefault > 0) remote.invoiceCopiesDefault.coerceIn(1, 20) else local.invoiceCopiesDefault
+            invoiceCopiesDefault = if (remote.invoiceCopiesDefault > 0) remote.invoiceCopiesDefault.coerceIn(1, 20) else local.invoiceCopiesDefault,
+            productCategoriesCsv = safeCats,
+            invoiceDefaultNote = remote.invoiceDefaultNote ?: local.invoiceDefaultNote
         )
     }
 

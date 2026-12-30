@@ -382,7 +382,7 @@ fun CreateInvoiceScreen(
     var enableInstallments by remember { mutableStateOf(false) }
     var installmentCountText by remember { mutableStateOf("3") }
     var installmentIntervalText by remember { mutableStateOf("30") }
-    var notes by remember { mutableStateOf("") }
+    var notes by remember(state.settings.invoiceDefaultNote) { mutableStateOf(state.settings.invoiceDefaultNote) }
 
     val draftItems = remember { mutableStateListOf<InvoiceDraftItem>() }
     var searchProductQuery by remember { mutableStateOf("") }
@@ -1702,6 +1702,7 @@ fun InvoiceDetailScreen(
     val context = LocalContext.current
     var showPayDialog by remember { mutableStateOf(false) }
     var showVoidConfirm by remember { mutableStateOf(false) }
+    var showEditNoteDialog by remember { mutableStateOf(false) }
     val canVoid = UserRole.canVoidOrDelete(state.activeUser?.role ?: UserRole.ADMIN)
 
     val customerContact = remember(invoice.contactId, state.contacts) {
@@ -1825,8 +1826,42 @@ fun InvoiceDetailScreen(
                     if (invoice.dueDateMillis != null) {
                         Text("الاستحقاق: ${Formatters.formatDate(invoice.dueDateMillis)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    if (invoice.notes.isNotBlank()) {
-                        Text("ملاحظات: ${invoice.notes}", style = MaterialTheme.typography.bodySmall)
+                    val effectiveNote = invoice.notes.ifBlank { state.settings.invoiceDefaultNote }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = if (invoice.notes.isNotBlank()) "ملاحظة الفاتورة:" else if (effectiveNote.isNotBlank()) "الملاحظة الافتراضية للفاتورة:" else "ملاحظة الفاتورة:",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = effectiveNote.ifBlank { "لا توجد ملاحظة — اضغط لإضافة ملاحظة تظهر على الفاتورة المطبوعة" },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (effectiveNote.isNotBlank()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { showEditNoteDialog = true },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(Icons.Default.EditNote, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (invoice.notes.isNotBlank()) "تعديل" else "إضافة", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
                     }
                 }
             }
@@ -2095,6 +2130,66 @@ fun InvoiceDetailScreen(
                 ) { Text("نعم، إلغاء الفاتورة") }
             },
             dismissButton = { TextButton(onClick = { showVoidConfirm = false }) { Text("تراجع") } }
+        )
+    }
+
+    if (showEditNoteDialog) {
+        var editedNote by remember(invoice.id, invoice.notes) { mutableStateOf(invoice.notes) }
+        AlertDialog(
+            onDismissRequest = { showEditNoteDialog = false },
+            title = { Text("ملاحظة الفاتورة ${invoice.invoiceNumber}", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "تظهر هذه الملاحظة أسفل الفاتورة عند الطباعة A4 عبر الجسر أو المشاركة كـ PDF أو صورة.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = editedNote,
+                        onValueChange = { editedNote = it },
+                        label = { Text("نص الملاحظة") },
+                        placeholder = { Text("مثال: البضاعة لا تُرد بعد الاستلام / ضمان 6 أشهر...") },
+                        minLines = 3,
+                        maxLines = 5,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (state.settings.invoiceDefaultNote.isNotBlank()) {
+                            TextButton(
+                                onClick = { editedNote = state.settings.invoiceDefaultNote },
+                                contentPadding = PaddingValues(horizontal = 6.dp)
+                            ) {
+                                Text("إدراج الملاحظة الافتراضية", style = MaterialTheme.typography.labelSmall)
+                            }
+                        } else {
+                            Spacer(Modifier.width(1.dp))
+                        }
+                        if (editedNote.isNotBlank()) {
+                            TextButton(
+                                onClick = { editedNote = "" },
+                                contentPadding = PaddingValues(horizontal = 6.dp)
+                            ) {
+                                Text("مسح النص", style = MaterialTheme.typography.labelSmall, color = LossRed)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.updateInvoiceNotes(invoice.id, editedNote) {
+                        showEditNoteDialog = false
+                    }
+                }) { Text("حفظ الملاحظة") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditNoteDialog = false }) { Text("إلغاء") }
+            }
         )
     }
 }

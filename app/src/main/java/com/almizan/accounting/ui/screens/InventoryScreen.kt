@@ -62,12 +62,17 @@ fun InventoryScreen(
     val totalRetailVal = remember(state.products) { state.products.sumOf { (it.stockQuantity.coerceAtLeast(0.0)) * it.salePrice } }
     val expectedProfitVal = (totalRetailVal - totalCostVal).coerceAtLeast(0.0)
 
-    val categoryPills = remember(state.products) {
+    val categoryPills = remember(state.products, state.settings.productCategoriesCsv) {
         val grouped = state.products.groupingBy { it.category.trim().ifBlank { "عام" } }.eachCount()
+        val managed = com.almizan.accounting.data.local.entity.ProductCategoryHelper.parseCategories(state.settings.productCategoriesCsv)
+        val allNames = (managed + grouped.keys).distinct()
         buildList {
             add(CategoryPillItem("ALL", "كل الأصناف", badgeCount = state.products.size))
-            grouped.entries.sortedByDescending { it.value }.forEach { (cat, cnt) ->
-                add(CategoryPillItem(cat, cat, badgeCount = cnt))
+            allNames.forEach { cat ->
+                val cnt = grouped[cat] ?: 0
+                if (cnt > 0 || managed.contains(cat)) {
+                    add(CategoryPillItem(cat, cat, badgeCount = cnt))
+                }
             }
         }
     }

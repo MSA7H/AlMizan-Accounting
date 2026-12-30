@@ -627,6 +627,55 @@ class AccountingViewModel(private val repo: AccountingRepository) : ViewModel() 
         }
     }
 
+    fun updateInvoiceNotes(invoiceId: Long, notes: String, onSuccess: () -> Unit = {}) {
+        viewModelScope.launch {
+            repo.updateInvoiceNotes(invoiceId, notes, currentActorName())
+                .onSuccess {
+                    emitMessage("تم تحديث ملاحظة الفاتورة بنجاح ✓")
+                    triggerImmediateSync()
+                    onSuccess()
+                }
+                .onFailure { emitMessage(it.message ?: "تعذر تعديل الملاحظة") }
+        }
+    }
+
+    fun addProductCategory(category: String, onSuccess: (String) -> Unit = {}) {
+        viewModelScope.launch {
+            repo.addProductCategory(category, currentActorName())
+                .onSuccess { added ->
+                    emitMessage("تمت إضافة التصنيف «$added» بنجاح ✓")
+                    triggerImmediateSync()
+                    onSuccess(added)
+                }
+                .onFailure { emitMessage(it.message ?: "تعذر إضافة التصنيف") }
+        }
+    }
+
+    fun deleteProductCategory(category: String, onSuccess: () -> Unit = {}) {
+        viewModelScope.launch {
+            repo.deleteProductCategory(category, currentActorName())
+                .onSuccess {
+                    emitMessage("تم حذف التصنيف «$category» ونقل أصنافه إلى «عام» ✓")
+                    triggerImmediateSync()
+                    onSuccess()
+                }
+                .onFailure { emitMessage(it.message ?: "تعذر حذف التصنيف") }
+        }
+    }
+
+    fun createQuickExpenseAccount(nameAr: String, onSuccess: (Long) -> Unit = {}) {
+        viewModelScope.launch {
+            val baseCur = uiState.value.settings.baseCurrency
+            repo.createQuickExpenseAccount(nameAr, baseCur, currentActorName())
+                .onSuccess { accId ->
+                    emitMessage("تمت إضافة بند المصروف «$nameAr» بنجاح ✓")
+                    triggerImmediateSync()
+                    onSuccess(accId)
+                }
+                .onFailure { emitMessage(it.message ?: "تعذر إضافة بند المصروف") }
+        }
+    }
+
     // --- Vouchers ---
     fun createVoucher(
         type: String,

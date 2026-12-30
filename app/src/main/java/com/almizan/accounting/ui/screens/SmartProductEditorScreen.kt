@@ -226,7 +226,12 @@ fun SmartProductEditorScreen(
         if (sku.isNotBlank()) QrCodeGenerator.generateCode128Bitmap(sku, 540, 96) else null
     }
 
-    val quickCategories = listOf("عام", "حواسيب", "إلكترونيات", "موبايلات", "ملابس", "مواد غذائية", "أجهزة منزلية", "عطور وتجميل", "قطع غيار")
+    val quickCategories = remember(state.settings.productCategoriesCsv, existing?.category) {
+        val base = com.almizan.accounting.data.local.entity.ProductCategoryHelper.parseCategories(state.settings.productCategoriesCsv)
+        val cur = existing?.category?.trim().orEmpty()
+        if (cur.isNotBlank() && base.none { it.equals(cur, ignoreCase = true) }) base + cur else base
+    }
+    var showQuickAddCategoryDialog by remember { mutableStateOf(false) }
     val quickBaseUnits = listOf("قطعة", "علبة", "حبة", "جهاز", "طقم", "كغم", "متر")
 
     fun buildProduct(): ProductEntity? {
@@ -361,6 +366,13 @@ fun SmartProductEditorScreen(
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(quickCategories) { cat ->
                             FilterChip(selected = category == cat, onClick = { category = cat }, label = { Text(cat) })
+                        }
+                        item {
+                            AssistChip(
+                                onClick = { showQuickAddCategoryDialog = true },
+                                label = { Text("+ تصنيف جديد") },
+                                leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            )
                         }
                     }
                 }
@@ -879,6 +891,47 @@ fun SmartProductEditorScreen(
                 }) { Text("حفظ واختيار") }
             },
             dismissButton = { TextButton(onClick = { showQuickImporterDialog = false }) { Text("إلغاء") } }
+        )
+    }
+
+    if (showQuickAddCategoryDialog) {
+        var newCatName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showQuickAddCategoryDialog = false },
+            title = { Text("إضافة تصنيف منتج جديد", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "سيتم حفظ التصنيف الجديد في الإعدادات ومزامنته ليظهر في فلاتر المخزون وإضافة المنتجات.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = newCatName,
+                        onValueChange = { newCatName = it },
+                        label = { Text("اسم التصنيف (مثال: كماليات، أجهزة منزلية...)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val cleaned = newCatName.trim()
+                        if (cleaned.isNotEmpty()) {
+                            viewModel.addProductCategory(cleaned) { added ->
+                                category = added
+                                showQuickAddCategoryDialog = false
+                            }
+                        }
+                    },
+                    enabled = newCatName.isNotBlank()
+                ) { Text("حفظ واختيار") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showQuickAddCategoryDialog = false }) { Text("إلغاء") }
+            }
         )
     }
 }

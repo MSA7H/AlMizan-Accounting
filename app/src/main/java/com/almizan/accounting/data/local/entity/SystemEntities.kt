@@ -54,6 +54,61 @@ object LabelPrintAlgorithm {
     }
 }
 
+object ProductCategoryHelper {
+    const val DEFAULT_CATEGORY = "عام"
+    private const val DELIMITER = "|"
+
+    val DEFAULT_CATEGORIES: List<String> = listOf(
+        "عام",
+        "حواسيب",
+        "إلكترونيات",
+        "موبايلات",
+        "ملابس",
+        "مواد غذائية",
+        "أجهزة منزلية",
+        "عطور وتجميل",
+        "قطع غيار"
+    )
+
+    val DEFAULT_CATEGORIES_CSV: String = DEFAULT_CATEGORIES.joinToString(DELIMITER)
+
+    fun parseCategories(csv: String?): List<String> {
+        if (csv.isNullOrBlank()) return DEFAULT_CATEGORIES
+        val parsed = csv.split(DELIMITER)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+        if (parsed.isEmpty()) return DEFAULT_CATEGORIES
+        return if (parsed.contains(DEFAULT_CATEGORY)) parsed else listOf(DEFAULT_CATEGORY) + parsed
+    }
+
+    fun encodeCategories(categories: List<String>): String {
+        val cleaned = categories
+            .map { it.replace(DELIMITER, " ").trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+        val withDefault = if (cleaned.contains(DEFAULT_CATEGORY)) cleaned else listOf(DEFAULT_CATEGORY) + cleaned
+        return withDefault.joinToString(DELIMITER)
+    }
+
+    fun addCategory(csv: String?, newCategory: String): String {
+        val clean = newCategory.replace(DELIMITER, " ").trim()
+        if (clean.isBlank()) return encodeCategories(parseCategories(csv))
+        val current = parseCategories(csv)
+        if (current.any { it.equals(clean, ignoreCase = true) }) {
+            return encodeCategories(current)
+        }
+        return encodeCategories(current + clean)
+    }
+
+    fun removeCategory(csv: String?, categoryToRemove: String): String {
+        val clean = categoryToRemove.trim()
+        if (clean.isBlank() || clean == DEFAULT_CATEGORY) return encodeCategories(parseCategories(csv))
+        val updated = parseCategories(csv).filterNot { it.equals(clean, ignoreCase = true) }
+        return encodeCategories(updated)
+    }
+}
+
 @Entity(tableName = "company_settings")
 data class CompanySettingsEntity(
     @PrimaryKey val id: Int = 1,
@@ -108,7 +163,10 @@ data class CompanySettingsEntity(
     val syncMode: String = SyncMode.WINDOWS_BRIDGE,
     val syncShopCode: String = "almizan_shop",
     val syncCloudUrl: String = "",
-    val syncApiKey: String = ""
+    val syncApiKey: String = "",
+    // Managed Product Categories & Default Invoice Note (v1.6.1)
+    val productCategoriesCsv: String = ProductCategoryHelper.DEFAULT_CATEGORIES_CSV,
+    val invoiceDefaultNote: String = ""
 )
 
 @Entity(

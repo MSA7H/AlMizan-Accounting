@@ -364,9 +364,28 @@ object PdfExporter {
             drawSummaryLine("المتبقي:", Formatters.formatMoney(invoice.remainingAmount, invoice.currency), y + 117f, if (invoice.remainingAmount > 0.01) pal.lossColor else pal.profitColor, true)
         }
 
-        if (settings.invoiceShowNotes && invoice.notes.isNotBlank()) {
+        val effectiveNotes = invoice.notes.trim().ifBlank { settings.invoiceDefaultNote.trim() }
+        if (settings.invoiceShowNotes && effectiveNotes.isNotBlank()) {
             canvas.drawText("ملاحظات:", PAGE_WIDTH - margin, y + 18f, rightPaint(10f * fs, pal.primaryAccent, true))
-            canvas.drawText(invoice.notes.take(58), PAGE_WIDTH - margin, y + 36f, rightPaint(9.5f * fs, pal.textMuted))
+            val notePaint = rightPaint(9.2f * fs, pal.textMuted)
+            val maxNoteWidth = (PAGE_WIDTH - margin - (boxRight + 14f)).coerceAtLeast(140f)
+            val words = effectiveNotes.replace("\r", "").replace("\n", " • ").split(" ")
+            val wrappedLines = mutableListOf<String>()
+            var currentLine = ""
+            for (w in words) {
+                val candidate = if (currentLine.isEmpty()) w else "$currentLine $w"
+                if (notePaint.measureText(candidate) <= maxNoteWidth) {
+                    currentLine = candidate
+                } else {
+                    if (currentLine.isNotEmpty()) wrappedLines.add(currentLine)
+                    currentLine = w
+                    if (wrappedLines.size >= 4) break
+                }
+            }
+            if (currentLine.isNotEmpty() && wrappedLines.size < 4) wrappedLines.add(currentLine)
+            wrappedLines.forEachIndexed { idx, lineText ->
+                canvas.drawText(lineText, PAGE_WIDTH - margin, y + 36f + idx * (14f * fs), notePaint)
+            }
         }
 
         // Optional Signature Row

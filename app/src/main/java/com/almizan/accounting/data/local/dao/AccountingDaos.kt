@@ -145,6 +145,9 @@ interface ProductDao {
     @Update
     suspend fun update(product: ProductEntity)
 
+    @Query("UPDATE products SET category = :newCategory WHERE category = :oldCategory")
+    suspend fun reassignCategory(oldCategory: String, newCategory: String)
+
     @Query("DELETE FROM products WHERE id = :id")
     suspend fun deleteById(id: Long)
 

@@ -788,6 +788,84 @@ class AccountingRepository(
         }
     }
 
+    suspend fun updateInvoiceNotes(
+        invoiceId: Long,
+        newNotes: String,
+        actorName: String = "المدير",
+        fromSync: Boolean = false
+    ): Result<Unit> = runCatching {
+        db.withTransaction {
+            val inv = invoiceDao.getById(invoiceId) ?: error("الفاتورة غير موجودة")
+            val trimmed = newNotes.trim()
+            invoiceDao.updateInvoice(inv.copy(notes = trimmed))
+            if (!fromSync) {
+                enqueueSyncEvent(
+                    opType = SyncOpType.INVOICE_NOTES_UPDATE,
+                    actorName = actorName,
+                    payload = InvoiceNotesSyncPayload(invoiceNumber = inv.invoiceNumber, notes = trimmed)
+                )
+            }
+        }
+    }
+
+    suspend fun addProductCategory(
+        newCategory: String,
+        actorName: String = "المدير"
+    ): Result<String> = runCatching {
+        val clean = newCategory.replace("|", " ").trim()
+        require(clean.isNotBlank()) { "يرجى إدخال اسم التصنيف" }
+        val current = getSettings()
+        val existing = ProductCategoryHelper.parseCategories(current.productCategoriesCsv)
+        if (existing.any { it.equals(clean, ignoreCase = true) }) {
+            error("التصنيف «$clean» موجود بالفعل")
+        }
+        val nextCsv = ProductCategoryHelper.addCategory(current.productCategoriesCsv, clean)
+        saveSettings(current.copy(productCategoriesCsv = nextCsv), actorName = actorName)
+        clean
+    }
+
+    suspend fun deleteProductCategory(
+        category: String,
+        actorName: String = "المدير"
+    ): Result<Unit> = runCatching {
+        val clean = category.trim()
+        require(clean.isNotBlank() && clean != ProductCategoryHelper.DEFAULT_CATEGORY) {
+            "لا يمكن حذف التصنيف الافتراضي «${ProductCategoryHelper.DEFAULT_CATEGORY}»"
+        }
+        db.withTransaction {
+            val current = getSettings()
+            val nextCsv = ProductCategoryHelper.removeCategory(current.productCategoriesCsv, clean)
+            productDao.reassignCategory(clean, ProductCategoryHelper.DEFAULT_CATEGORY)
+            saveSettings(current.copy(productCategoriesCsv = nextCsv), actorName = actorName)
+        }
+    }
+
+    suspend fun createQuickExpenseAccount(
+        nameAr: String,
+        currency: String,
+        actorName: String = "المدير"
+    ): Result<Long> = runCatching {
+        val cleanName = nameAr.trim()
+        require(cleanName.isNotBlank()) { "يرجى إدخال اسم بند المصروف / الالتزام" }
+        val allAccounts = accountDao.getAll()
+        val existing = allAccounts.find { it.type == AccountType.EXPENSE && it.nameAr.equals(cleanName, ignoreCase = true) }
+        if (existing != null) return@runCatching existing.id
+
+        var nextCode = 5210
+        val existingCodes = allAccounts.map { it.code }.toHashSet()
+        while (existingCodes.contains(nextCode.toString())) {
+            nextCode++
+        }
+        addAccount(
+            code = nextCode.toString(),
+            nameAr = cleanName,
+            nameEn = "",
+            type = AccountType.EXPENSE,
+            currency = currency,
+            actorName = actorName
+        ).getOrThrow()
+    }
+
     // --- Vouchers (Receipt, Payment, Expense, Transfer) ---
     suspend fun createVoucher(
         type: String,
@@ -1364,6 +1442,14 @@ class AccountingRepository(
                         val inv = invoiceDao.getByNumber(p.invoiceNumber)
                         if (inv != null && inv.status != InvoiceStatus.VOID) {
                             voidInvoice(inv.id, p.createdBy.ifBlank { ev.actor }, fromSync = true)
+                        }
+                    }
+
+                    SyncOpType.INVOICE_NOTES_UPDATE -> {
+                        val p = compactGson.fromJson(ev.payloadJson, InvoiceNotesSyncPayload::class.java)
+                        val inv = invoiceDao.getByNumber(p.invoiceNumber)
+                        if (inv != null) {
+                            updateInvoiceNotes(inv.id, p.notes, actorName = ev.actor, fromSync = true)
                         }
                     }
 

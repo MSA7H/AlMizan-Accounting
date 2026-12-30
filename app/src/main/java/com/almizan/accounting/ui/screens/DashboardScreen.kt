@@ -44,6 +44,7 @@ fun DashboardScreen(
     onCreatePurchaseInvoice: () -> Unit,
     onOpenInvoicesList: () -> Unit = {},
     onOpenInvoiceDetail: (Long) -> Unit = {},
+    onOpenExpenses: () -> Unit = {},
     onOpenVouchers: () -> Unit,
     onOpenJournal: () -> Unit,
     onOpenInventory: () -> Unit,
@@ -329,6 +330,9 @@ fun DashboardScreen(
 
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     item {
+                        QuickChipAction("المصاريف والالتزامات", Icons.AutoMirrored.Filled.ReceiptLong, LossRed, onOpenExpenses)
+                    }
+                    item {
                         QuickChipAction("فاتورة شراء", Icons.Default.ShoppingCart, InfoBlue, onCreatePurchaseInvoice)
                     }
                     item {
@@ -384,7 +388,7 @@ fun DashboardScreen(
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = GoldAccent)
                             Text(
-                                text = "مرحباً بك في نظام الميزان المحاسبي v1.6",
+                                text = "مرحباً بك في نظام الميزان المحاسبي v1.6.1",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = Color(0xFF78350F)
@@ -505,13 +509,13 @@ fun DashboardScreen(
                         onClick = onOpenInventory
                     )
                     KpiCard(
-                        title = "المصاريف التشغيلية",
+                        title = "المصاريف والالتزامات",
                         value = displayMoney(dash.totalExpenses),
-                        subtitle = if (state.trialBalance.isBalanced) "الميزان متوازن ✓" else "راجع الميزان",
+                        subtitle = "تُخصم من الأرباح • اضغط للإدارة",
                         icon = Icons.Default.AccountBalanceWallet,
                         accentColor = VioletAccent,
                         modifier = Modifier.weight(1f),
-                        onClick = onOpenReports
+                        onClick = onOpenExpenses
                     )
                 }
             }

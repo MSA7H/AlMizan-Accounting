@@ -65,7 +65,7 @@ private enum class MainTab(val label: String, val icon: ImageVector) {
     DASHBOARD("الرئيسية", Icons.Default.Dashboard),
     INVOICES("الفواتير", Icons.AutoMirrored.Filled.ReceiptLong),
     INVENTORY("المخزون", Icons.Default.Inventory2),
-    ACCOUNTING("المحاسبة", Icons.Default.AccountBalanceWallet),
+    ACCOUNTING("المالية", Icons.Default.AccountBalanceWallet),
     MORE("الإدارة", Icons.Default.GridView)
 }
 
@@ -113,8 +113,9 @@ private fun AlMizanRoot(
     var contactsInitialTab by remember { mutableStateOf(0) }
     var pendingInvoiceCreateType by remember { mutableStateOf<String?>(null) }
     var pendingOpenInvoiceId by remember { mutableStateOf<Long?>(null) }
-    var settingsInitialCategory by remember { mutableStateOf(0) }
+    var settingsInitialCategory by remember { mutableStateOf(-1) }
     var accountingInitialTab by remember { mutableStateOf(0) }
+    var accountingInitialAdvancedTab by remember { mutableStateOf(0) }
     var lastBackPressMs by remember { mutableStateOf(0L) }
 
     fun navigateToTab(target: MainTab) {
@@ -126,7 +127,7 @@ private fun AlMizanRoot(
         subScreen = SubScreen.NONE
     }
 
-    fun openSettingsAt(categoryIdx: Int = 0) {
+    fun openSettingsAt(categoryIdx: Int = -1) {
         settingsInitialCategory = categoryIdx
         subScreen = SubScreen.SETTINGS
     }
@@ -182,7 +183,12 @@ private fun AlMizanRoot(
                             }
                             NavigationBarItem(
                                 selected = currentTab == tab,
-                                onClick = { navigateToTab(tab) },
+                                onClick = {
+                                    if (tab == MainTab.ACCOUNTING && currentTab != MainTab.ACCOUNTING) {
+                                        accountingInitialTab = 0
+                                    }
+                                    navigateToTab(tab)
+                                },
                                 icon = {
                                     if (badgeCount != null) {
                                         BadgedBox(
@@ -264,12 +270,17 @@ private fun AlMizanRoot(
                             pendingOpenInvoiceId = invoiceId
                             navigateToTab(MainTab.INVOICES)
                         },
-                        onOpenVouchers = {
+                        onOpenExpenses = {
                             accountingInitialTab = 0
                             navigateToTab(MainTab.ACCOUNTING)
                         },
-                        onOpenJournal = {
+                        onOpenVouchers = {
                             accountingInitialTab = 1
+                            navigateToTab(MainTab.ACCOUNTING)
+                        },
+                        onOpenJournal = {
+                            accountingInitialTab = 2
+                            accountingInitialAdvancedTab = 1
                             navigateToTab(MainTab.ACCOUNTING)
                         },
                         onOpenInventory = { navigateToTab(MainTab.INVENTORY) },
@@ -289,8 +300,8 @@ private fun AlMizanRoot(
                             contactsInitialTab = 1
                             subScreen = SubScreen.CONTACTS
                         },
-                        onOpenSettings = { openSettingsAt(0) },
-                        onOpenSyncSettings = { openSettingsAt(2) },
+                        onOpenSettings = { openSettingsAt(-1) },
+                        onOpenSyncSettings = { openSettingsAt(3) },
                         onLoadDemoData = { viewModel.loadDemoData() },
                         onLockApp = { viewModel.lockApp() },
                         onSyncNow = { viewModel.syncNow(silent = false) }
@@ -310,7 +321,8 @@ private fun AlMizanRoot(
                     MainTab.ACCOUNTING -> AccountingScreen(
                         state = state,
                         viewModel = viewModel,
-                        initialTab = accountingInitialTab
+                        initialTab = accountingInitialTab,
+                        initialAdvancedSubTab = accountingInitialAdvancedTab
                     )
                     MainTab.MORE -> MoreHubScreen(
                         state = state,
@@ -327,6 +339,10 @@ private fun AlMizanRoot(
                             subScreen = SubScreen.CONTACTS
                         },
                         onOpenInstallments = { subScreen = SubScreen.INSTALLMENTS },
+                        onOpenExpenses = {
+                            accountingInitialTab = 0
+                            navigateToTab(MainTab.ACCOUNTING)
+                        },
                         onOpenReports = {
                             if (UserRole.canAccessReports(state.activeUser?.role ?: UserRole.ADMIN)) {
                                 subScreen = SubScreen.REPORTS
@@ -337,6 +353,7 @@ private fun AlMizanRoot(
                         onOpenSettingsCategory = { idx -> openSettingsAt(idx) },
                         onOpenChartOfAccounts = {
                             accountingInitialTab = 2
+                            accountingInitialAdvancedTab = 0
                             navigateToTab(MainTab.ACCOUNTING)
                         },
                         onSyncNow = { viewModel.syncNow(silent = false) },
@@ -356,6 +373,7 @@ private fun MoreHubScreen(
     onOpenContacts: () -> Unit,
     onOpenSuppliers: () -> Unit,
     onOpenInstallments: () -> Unit,
+    onOpenExpenses: () -> Unit,
     onOpenReports: () -> Unit,
     onOpenSettingsCategory: (Int) -> Unit,
     onOpenChartOfAccounts: () -> Unit,
@@ -510,47 +528,9 @@ private fun MoreHubScreen(
                 }
             }
 
-            // Category 2: Financial Reports & Accounting
-            if (UserRole.canAccessReports(role) || UserRole.canAccessAccounting(role)) {
-                item {
-                    SectionHeader(title = "التقارير والمحاسبة المالية")
-                }
-                item {
-                    Card(
-                        shape = RoundedCornerShape(18.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                    ) {
-                        Column {
-                            if (UserRole.canAccessReports(role)) {
-                                GroupedHubRow(
-                                    icon = Icons.Default.Assessment,
-                                    title = "التقارير والقوائم المالية",
-                                    subtitle = "قائمة الدخل، الميزانية العمومية، ميزان المراجعة، وتحليل المبيعات",
-                                    color = ProfitGreen,
-                                    onClick = onOpenReports
-                                )
-                            }
-                            if (UserRole.canAccessReports(role) && UserRole.canAccessAccounting(role)) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                            }
-                            if (UserRole.canAccessAccounting(role)) {
-                                GroupedHubRow(
-                                    icon = Icons.Default.AccountTree,
-                                    title = "شجرة الحسابات ودفتر الأستاذ",
-                                    subtitle = "${state.accounts.size} حساب محاسبي • حركات وأرصدة تفصيلية",
-                                    color = VioletAccent,
-                                    onClick = onOpenChartOfAccounts
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Category 3: Categorized System Settings Shortcut Grid
+            // Category 2: Financial Reports, Expenses & Accounting
             item {
-                SectionHeader(title = "الإعدادات المصنّفة والطباعة والنظام")
+                SectionHeader(title = "المصاريف والتقارير والمحاسبة")
             }
             item {
                 Card(
@@ -560,19 +540,77 @@ private fun MoreHubScreen(
                 ) {
                     Column {
                         GroupedHubRow(
+                            icon = Icons.AutoMirrored.Filled.ReceiptLong,
+                            title = "المصاريف والالتزامات (تُخصم من الأرباح)",
+                            subtitle = "إيجار، رواتب، كهرباء/مولدة، التزامات مستحقة وصافي الربح الفوري",
+                            color = LossRed,
+                            onClick = onOpenExpenses
+                        )
+                        if (UserRole.canAccessReports(role)) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            GroupedHubRow(
+                                icon = Icons.Default.Assessment,
+                                title = "التقارير والقوائم المالية",
+                                subtitle = "قائمة الدخل، الميزانية العمومية، ميزان المراجعة، وتحليل المبيعات",
+                                color = ProfitGreen,
+                                onClick = onOpenReports
+                            )
+                        }
+                        if (UserRole.canAccessAccounting(role)) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            GroupedHubRow(
+                                icon = Icons.Default.AccountTree,
+                                title = "شجرة الحسابات ودفتر الأستاذ (متقدم)",
+                                subtitle = "${state.accounts.size} حساب محاسبي • حركات وأرصدة تفصيلية",
+                                color = VioletAccent,
+                                onClick = onOpenChartOfAccounts
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Category 3: Full & Categorized System Settings
+            item {
+                SectionHeader(title = "الإعدادات الشاملة وتخصيص الفاتورة والتصنيفات")
+            }
+            item {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column {
+                        GroupedHubRow(
+                            icon = Icons.Default.Tune,
+                            title = "كافة الإعدادات (عرض الكل في صفحة واحدة)",
+                            subtitle = "الشركة، الفاتورة والملاحظات، التصنيفات، الطباعة، المزامنة والأدمنية",
+                            color = EmeraldDeep,
+                            onClick = { onOpenSettingsCategory(-1) }
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        GroupedHubRow(
                             icon = Icons.Default.Business,
-                            title = "بيانات الشركة والعملات ورموز QR",
-                            subtitle = "اسم الشركة، سعر الصرف (${s.baseCurrency}/${s.secondaryCurrency})، ورمزا QR للفاتورة",
+                            title = "بيانات الشركة وملاحظات وتخصيص الفاتورة و QR",
+                            subtitle = "تعديل اسم الشركة، ملاحظة الفاتورة الافتراضية، جميع حقول A4 ورمزي QR",
                             color = EmeraldPrimary,
                             onClick = { onOpenSettingsCategory(0) }
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         GroupedHubRow(
+                            icon = Icons.Default.Category,
+                            title = "إدارة تصنيفات المنتجات (إضافة وحذف)",
+                            subtitle = "تخصيص تصنيفات البضاعة ومزامنتها تلقائياً مع المخزون والإضافة السريعة",
+                            color = Color(0xFF0284C7),
+                            onClick = { onOpenSettingsCategory(1) }
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        GroupedHubRow(
                             icon = Icons.Default.Print,
                             title = "جسر الطباعة وخوارزمية الملصقات (TSPL / PDF متجهي)",
-                            subtitle = "ربط جسر ويندوز 7، خوارزمية الملصق (${LabelPrintAlgorithm.shortBadgeAr(s.labelPrintAlgorithm)})، وتخصيص A4",
+                            subtitle = "ربط جسر ويندوز 7، خوارزمية الملصق (${LabelPrintAlgorithm.shortBadgeAr(s.labelPrintAlgorithm)})، وأبعاد الباركود",
                             color = GoldAccent,
-                            onClick = { onOpenSettingsCategory(1) }
+                            onClick = { onOpenSettingsCategory(2) }
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         GroupedHubRow(
@@ -580,7 +618,7 @@ private fun MoreHubScreen(
                             title = "المزامنة السحابية وربط الأجهزة بـ QR",
                             subtitle = "Supabase / جسر ويندوز 7 • مشاركة البرنامج بين 3+ أجهزة أدمنية",
                             color = InfoBlue,
-                            onClick = { onOpenSettingsCategory(2) }
+                            onClick = { onOpenSettingsCategory(3) }
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         GroupedHubRow(
@@ -588,7 +626,7 @@ private fun MoreHubScreen(
                             title = "الأدمنية والصلاحيات والأمان والوضع الليلي",
                             subtitle = "${state.users.size} مستخدم • قفل PIN • المظهر الفاتح والداكن",
                             color = VioletAccent,
-                            onClick = { onOpenSettingsCategory(3) }
+                            onClick = { onOpenSettingsCategory(4) }
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         GroupedHubRow(
@@ -596,7 +634,7 @@ private fun MoreHubScreen(
                             title = "النسخ الاحتياطي وفحص سلامة البيانات",
                             subtitle = "تصدير واستعادة JSON وفحص توازن القيد المزدوج",
                             color = ProfitGreen,
-                            onClick = { onOpenSettingsCategory(4) }
+                            onClick = { onOpenSettingsCategory(5) }
                         )
                         if (s.pinEnabled) {
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -622,9 +660,9 @@ private fun MoreHubScreen(
                         modifier = Modifier.fillMaxWidth().padding(14.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Text("نظام الميزان للمحاسبة المتكامل v1.6.0", fontWeight = FontWeight.Bold, color = EmeraldPrimary)
+                        Text("نظام الميزان للمحاسبة المتكامل v1.6.1", fontWeight = FontWeight.Bold, color = EmeraldPrimary)
                         Text(
-                            "واجهة احترافية مصنّفة • ملصقات TSPL و PDF متجهي • مزامنة سحابية • واتساب بزنس • 600 DPI",
+                            "إدارة التصنيفات • ملاحظات الفواتير • المصاريف والالتزامات • ملصقات TSPL و PDF متجهي • مزامنة سحابية",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
